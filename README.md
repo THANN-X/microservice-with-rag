@@ -317,7 +317,9 @@ microservice-with-rag/
 │       └── ai_service/           # Python · gRPC · RAG (Qdrant + Gemini)
 ├── frontend/                     # Next.js 16 · React 19 · Tailwind v4
 ├── docker-entrypoint-initdb.d/   # Multi-database Postgres init script
-└── docker-compose.yml            # Full local stack
+├── docker-compose.yml            # Services shared by dev and prod
+├── docker-compose.override.yml   # Dev additions (published ports, frontend hot reload), auto-loaded
+└── docker-compose.prod.yml       # Prod additions (standalone frontend, no admin tools, log rotation)
 ```
 
 ---
@@ -342,15 +344,44 @@ cd microservice-with-rag
 
 Create a `.env` file in the project root (see [Environment Variables](#-environment-variables) below).
 
-### 3. Start the backend stack
+### 3. Start the stack
+
+There are two modes, built from the same `docker-compose.yml`:
+
+| File | Used by | Adds |
+|---|---|---|
+| `docker-compose.yml` | both | every service, volume, healthcheck and `depends_on` |
+| `docker-compose.override.yml` | dev (loaded automatically) | published ports for Postgres, Mongo, Kafka, Qdrant, pgAdmin, Kafka UI; frontend dev server with hot reload |
+| `docker-compose.prod.yml` | prod (named with `-f`) | standalone frontend image, pgAdmin / Kafka UI disabled, log rotation |
+
+**Development**
 
 ```bash
 docker compose up --build
 ```
 
-This launches all databases, Kafka, the Go microservices, the AI service, and the developer UIs.
+The app is at **http://localhost:3000**, with the BFF on `:8080`, pgAdmin on `:5050`, Kafka UI on `:8081`, Postgres `:5432`, Mongo `:27017`, Kafka `:9094` and Qdrant `:6333`. Those database and admin ports are bound to `127.0.0.1`, so they are reachable from your machine but not from other devices on the same network (Kafka and Qdrant have no authentication). The frontend container mounts `./frontend`, so edits show up without a rebuild; `NEXT_PUBLIC_*` values come from `frontend/.env.local` as they do with a local `npm run dev`. It runs `next dev --webpack` with polling, because Docker Desktop on Windows does not pass file-change events through a bind mount and Turbopack never sees the edits. After changing `frontend/package.json`, start it with `docker compose up --build -V frontend-app`: `node_modules` lives in an anonymous volume, and without `-V` Compose keeps the old one even though the image was rebuilt.
 
-### 4. Run the frontend
+The Go services are rebuilt images in both modes (no hot reload): re-run `docker compose up --build <service>` after changing one.
+
+**Production**
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+Only the frontend (`:3000`) and the BFF (`:8080`) are reachable from outside; databases, Kafka and Qdrant talk over the internal network only. pgAdmin and Kafka UI are not started; add `--profile tools` if you need them temporarily, which publishes them on `127.0.0.1:5050` and `127.0.0.1:8081` only (on a remote server, reach them through an SSH tunnel). `BFF_URL` and every `NEXT_PUBLIC_*` value are baked into the frontend bundle at build time from the root `.env`, so changing one means rebuilding the image, not just restarting it. The prod build stops with an error naming any missing `NEXT_PUBLIC_*` key instead of shipping a frontend with empty Google, Stripe or Cloudinary settings.
+
+The defaults only work when the browser runs on the same machine as Docker. On a server, set the public addresses in the root `.env` before building:
+
+```env
+NEXT_PUBLIC_BFF_URL=https://api.your-domain.example   # what visitors' browsers call for /chat
+ALLOWED_ORIGINS=https://your-domain.example           # the frontend origin the BFF accepts (CORS)
+```
+
+Every application image runs as a non-root user (UID `10001`, `node` for the frontend). A one-shot `ai-cache-init` container hands the model cache volume to that user before the AI service starts, so a cache downloaded by an older root-run image keeps working without re-downloading the ~2GB model.
+
+### 4. Run the frontend outside Docker (optional)
 
 ```bash
 cd frontend
@@ -358,9 +389,7 @@ npm install
 npm run dev
 ```
 
-The app will be available at **http://localhost:3000**.
-
-A `frontend/Dockerfile` (Node 22, dev server) is included as well -- uncomment the `frontend-app` block in `docker-compose.yml` to run the whole stack, frontend included, with a single `docker compose up`.
+Stop the container first (`docker compose stop frontend-app`), since both use port 3000. To try the production build locally, run `npm run build && npm start`. The build uses `output: "standalone"`, so `npm start` runs `.next/standalone/server.js` rather than `next start`; a `postbuild` step copies `.next/static` (and `public/`, if present) next to it.
 
 ### 5. Stripe webhooks in local development
 
