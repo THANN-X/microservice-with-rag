@@ -1,0 +1,14 @@
+# build context ของ frontend คือ ./frontend → .dockerignore ที่ root ไม่มีผลกับ build นี้
+
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+npm-debug.log*
+
+# WHY ตัด .env* ออก? ค่าที่ image ต้องใช้มาทาง build args เท่านั้น จะได้ไม่มี secret ในเครื่องหลุดติด image ไปด้วย
+.env
+.env.*
+
+Dockerfile
+.dockerignore
