@@ -19,9 +19,12 @@ jobs:
         id: filter
         with:
           filters: |
+            # WHY: services/bff ดึง backend/pkg/* ผ่าน replace => ../../pkg/... คือคอมไพล์ source ของ pkg ตรง ๆ
+            #      ถ้าไม่ใส่ pkg ไว้ตรงนี้ PR ที่แก้แค่ pkg จะข้าม check-go ทั้ง job และ service ที่พังตามไม่มีใครเห็น
             go:
               - 'backend/services/**'
               - 'backend/bff/**'
+              - 'backend/pkg/**'
               - '.github/workflows/ci.yml'
             frontend:
               - 'frontend/**'
@@ -44,11 +47,15 @@ jobs:
       - name: Verify Go version
         run: go version    
 
+      # วนทุก module ทุกครั้งที่ filter go ตรง ไม่ได้เลือกเฉพาะ module ที่ diff แตะ
+      # ผลคือแก้ pkg ตัวไหน service ทุกตัวที่ replace ไปหามันก็ถูก build/test ใหม่ด้วยอยู่แล้ว
+      # NOTE: pkg ใช้ find เพราะซ้อนกันได้หลายชั้น (เช่น pkg/utils/errs) ส่วน pkg/utils เองไม่มี go.mod
+      #       ถ้าวันหลังมี go.mod ซ้อนใน module อื่น ./... ของตัวนอกจะไม่รวมตัวใน แต่ find เจอแยกให้เอง
       - name: Vet + Build + Test
         run: |
           found=0
           fail=0
-          for dir in backend/services/*/ backend/bff/; do
+          for dir in backend/services/*/ backend/bff/ $(find backend/pkg -name go.mod -exec dirname {} \; | sort); do
             if [ -f "$dir/go.mod" ]; then
               found=$((found + 1))
               echo "==> building $dir"
