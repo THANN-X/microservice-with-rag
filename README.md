@@ -403,6 +403,8 @@ ADMIN_SECRET_KEY=your_admin_secret_key
 # --- Payments ---
 STRIPE_SECRET_KEY=sk_test_xxx
 STRIPE_WEBHOOK_SECRET=whsec_xxx
+# leave empty to use Stripe; "stub" = fake gateway for local dev only
+PAYMENT_GATEWAY=
 
 # --- AI Service ---
 GOOGLE_API_KEY=your_gemini_api_key
@@ -424,6 +426,7 @@ RAG_SCORE_THRESHOLD=0.45
 >
 > - `JWT_SECRET` must be the same value for auth-service and the BFF (generate one with `openssl rand -hex 32`).
 > - `MONGO_PASSWORD` must match the password the `mongo_data` volume was first created with, because Mongo only applies it on first init. Volumes created before this change used `password`; setting a new value without recreating the volume (or running `db.changeUserPassword` first) makes catalog-service and order-history-service fail with `Authentication failed`. It also goes into a connection URI, so avoid `@ : / ?`.
+> - **Payments must be configured on purpose.** order-service refuses to start unless it has either both `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`, or neither plus `PAYMENT_GATEWAY=stub`. It used to fall back to the stub silently, and the stub approves every charge and trusts any webhook body, so anyone could mark an order paid. A key without its webhook secret is also refused: Stripe would charge the card, every webhook would fail verification, and the payment timeout would cancel the paid order 30 minutes later. Use `sk_test_` keys for a public demo; a `sk_live_` key logs a warning at startup because it charges real cards.
 
 > ⚠️ **Never commit your `.env`.** It is already excluded via `.gitignore`.
 
