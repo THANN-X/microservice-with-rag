@@ -40,16 +40,24 @@ func Loadconfig() *Config {
 		return fallback
 	}
 
-	return &Config{
+	// WHY host/port/user/dbname มี fallback แต่ password ไม่มี?
+	//   - ค่าพวกนั้นไม่ใช่ความลับ ผิดก็แค่ต่อ DB ไม่ติด
+	//   - password ตายตัวในโค้ด ใครอ่าน repo ก็รู้ → ต้องตั้งเอง ไม่งั้นหยุดตั้งแต่ start
+	//   - Stripe key ว่างได้: ว่าง = ใช้ Stub gateway (ดู cmd/main.go)
+	cfg := &Config{
 		DBHost:              getEnv("DB_HOST_ORDER", "localhost"),
 		DBPort:              getEnv("DB_PORT_ORDER", "5432"),
 		DBUser:              getEnv("DB_USER_ORDER", "myuser"),
-		DBPassword:          getEnv("DB_PASSWORD_ORDER", "mypassword"),
+		DBPassword:          os.Getenv("DB_PASSWORD_ORDER"),
 		DBName:              getEnv("DB_NAME_ORDER", "order_db"),
 		StripeSecretKey:     getEnv("STRIPE_SECRET_KEY", ""),
 		StripeWebhookSecret: getEnv("STRIPE_WEBHOOK_SECRET", ""),
 		CatalogServiceURL:   getEnv("CATALOG_SERVICE_URL", "http://localhost:3005"),
 	}
+	if cfg.DBPassword == "" {
+		panic("DB_PASSWORD_ORDER is required")
+	}
+	return cfg
 }
 
 func (c *Config) GetDSN() string {

@@ -392,7 +392,7 @@ PGADMIN_PASSWORD=admin
 
 # --- MongoDB ---
 MONGO_USER=admin
-MONGO_PASSWORD=password
+MONGO_PASSWORD=your_mongo_password
 
 # --- Auth ---
 JWT_SECRET=your_jwt_secret
@@ -419,6 +419,11 @@ RAG_SCORE_THRESHOLD=0.45
 ```
 
 `.env.example` in the project root lists every key with placeholder values -- copy it to `.env` to get started.
+
+> 🔒 **Secrets have no defaults.** `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`, `MONGO_PASSWORD`, `JWT_SECRET` and `ADMIN_SECRET_KEY` must be set. A hard-coded fallback would be readable by anyone with the repo -- a known `JWT_SECRET` lets them forge tokens -- so a missing value stops startup instead: `docker compose` refuses to run and names the variable, and a Go service started directly panics with `<VAR> is required`.
+>
+> - `JWT_SECRET` must be the same value for auth-service and the BFF (generate one with `openssl rand -hex 32`).
+> - `MONGO_PASSWORD` must match the password the `mongo_data` volume was first created with, because Mongo only applies it on first init. Volumes created before this change used `password`; setting a new value without recreating the volume (or running `db.changeUserPassword` first) makes catalog-service and order-history-service fail with `Authentication failed`. It also goes into a connection URI, so avoid `@ : / ?`.
 
 > ⚠️ **Never commit your `.env`.** It is already excluded via `.gitignore`.
 
