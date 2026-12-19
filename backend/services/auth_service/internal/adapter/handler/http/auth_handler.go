@@ -70,7 +70,7 @@ func (h *authHandler) LoginUser(c *fiber.Ctx) error {
 	}
 
 	// What: ส่ง IP และ device info ไปด้วยเพื่อเก็บใน session
-	tokens, err := h.authSvc.LoginUser(c.Context(), req.Email, req.Password, c.IP(), req.DeviceInfo)
+	tokens, err := h.authSvc.LoginUser(c.UserContext(), req.Email, req.Password, c.IP(), req.DeviceInfo)
 	if err != nil {
 		// What: ใช้ httpcore.HandleError เป็น centralized error mapper
 		// TODO: หาก error mapping หลาย pattern แนะนำใช้ Fiber error handler middleware แทน
@@ -97,7 +97,7 @@ func (h *authHandler) LoginAdmin(c *fiber.Ctx) error {
 		return httpcore.HandleError(c, errs.NewValidationError("Validation failed: "+err.Error()))
 	}
 
-	tokens, err := h.authSvc.LoginAdmin(c.Context(), req.Username, req.Password, c.IP(), req.DeviceInfo)
+	tokens, err := h.authSvc.LoginAdmin(c.UserContext(), req.Username, req.Password, c.IP(), req.DeviceInfo)
 	if err != nil {
 		return httpcore.HandleError(c, err)
 	}
@@ -128,7 +128,7 @@ func (h *authHandler) Logout(c *fiber.Ctx) error {
 		})
 	}
 
-	err := h.authSvc.Logout(c.Context(), req.RefreshToken)
+	err := h.authSvc.Logout(c.UserContext(), req.RefreshToken)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": err.Error(),
@@ -161,7 +161,7 @@ func (h *authHandler) RefreshToken(c *fiber.Ctx) error {
 		return httpcore.HandleError(c, errs.NewUnauthorizedError("refresh_token is required"))
 	}
 
-	tokens, err := h.authSvc.RefreshToken(c.Context(), req.RefreshToken)
+	tokens, err := h.authSvc.RefreshToken(c.UserContext(), req.RefreshToken)
 	if err != nil {
 		return httpcore.HandleError(c, err)
 	}
@@ -189,7 +189,7 @@ func (h *authHandler) GoogleLogin(c *fiber.Ctx) error {
 		return httpcore.HandleError(c, errs.NewValidationError("Validation failed: "+err.Error()))
 	}
 
-	tokens, err := h.authSvc.GoogleLoginUser(c.Context(), req.IDToken, c.IP(), req.DeviceInfo)
+	tokens, err := h.authSvc.GoogleLoginUser(c.UserContext(), req.IDToken, c.IP(), req.DeviceInfo)
 	if err != nil {
 		return httpcore.HandleError(c, err)
 	}
@@ -210,14 +210,14 @@ func (h *authHandler) GetMe(c *fiber.Ctx) error {
 	role, _ := c.Locals("role").(string)
 
 	if role == "admin" {
-		profile, err := h.adminSvc.GetProfile(c.Context(), userID)
+		profile, err := h.adminSvc.GetProfile(c.UserContext(), userID)
 		if err != nil {
 			return httpcore.HandleError(c, err)
 		}
 		return c.JSON(profile)
 	}
 
-	profile, err := h.userSvc.GetProfile(c.Context(), userID)
+	profile, err := h.userSvc.GetProfile(c.UserContext(), userID)
 	if err != nil {
 		return httpcore.HandleError(c, err)
 	}
