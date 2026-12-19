@@ -127,7 +127,7 @@ func main() {
 	jwtSecret := getEnv("JWT_SECRET", "my-secret-key-change-me")
 	jwtService := jwtutils.NewJWTService(jwtSecret, "ecommerce_app")
 
-	app := fiber.New()
+	app := fiber.New(health.ServerConfig(fiber.Config{}))
 
 	// What: /healthz + /readyz — ลงทะเบียนก่อน CORS / rate limiter / GatewayAuth
 	// Why:  ไม่งั้น docker healthcheck โดน 401 และถูกนับเป็น request ใน rate limit

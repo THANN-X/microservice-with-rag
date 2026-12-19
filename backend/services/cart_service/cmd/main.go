@@ -30,7 +30,7 @@ func main() {
 	}
 	defer sqlDB.Close() //nolint:errcheck
 
-	app := fiber.New()
+	app := fiber.New(health.ServerConfig(fiber.Config{}))
 
 	// health ต้องมาก่อน route อื่นที่มี InternalAuth
 	checker := health.New("cart").Add("postgres", health.SQL(sqlDB))

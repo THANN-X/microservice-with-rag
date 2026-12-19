@@ -128,14 +128,14 @@ func main() {
 	go messaging.RunConsumerGroup(ctx, "order", consumerGroup, []string{"stock.events"}, consumerGroupHandler)
 
 	// ─── Fiber HTTP Server ────────────────────────────────────────────────────
-	app := fiber.New(fiber.Config{
+	app := fiber.New(health.ServerConfig(fiber.Config{
 		// WHY ErrorHandler? → centralize panic recovery + structured error response
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 				"error": "internal server error",
 			})
 		},
-	})
+	}))
 
 	// ─── Health ───────────────────────────────────────────────────────────────
 	// WHY ก่อน Routes? → /healthz, /readyz ต้องไม่โดน InternalAuth
