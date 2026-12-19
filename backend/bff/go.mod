@@ -4,13 +4,13 @@ go 1.25.4
 
 require (
 	github.com/gofiber/fiber/v2 v2.52.12
-	github.com/valyala/fasthttp v1.68.0
 	google.golang.org/grpc v1.80.0
 	google.golang.org/protobuf v1.36.11
 	jwtutils v0.0.0
 )
 
 require (
+	github.com/valyala/fasthttp v1.68.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.27.1 // indirect
 )

@@ -53,6 +53,7 @@ func main() {
 	outboxRepo := repository.NewOutboxRepository(db)
 	paymentRepo := repository.NewPaymentRepository(db)
 	// Auto-select gateway: ถ้ามี STRIPE_SECRET_KEY → ใช้ Stripe, ถ้าไม่มี → ใช้ Stub (dev/test)
+	// ไม่มี key ได้เฉพาะเมื่อตั้ง PAYMENT_GATEWAY=stub — config.Loadconfig panic ไปแล้วถ้าไม่ได้ตั้ง
 	var paymentGateway gatewayport.PaymentGateway
 	if cfg.StripeSecretKey != "" {
 		paymentGateway = client.NewStripeGateway(cfg.StripeSecretKey, cfg.StripeWebhookSecret)
@@ -128,14 +129,14 @@ func main() {
 	go messaging.RunConsumerGroup(ctx, "order", consumerGroup, []string{"stock.events"}, consumerGroupHandler)
 
 	// ─── Fiber HTTP Server ────────────────────────────────────────────────────
-	app := fiber.New(fiber.Config{
+	app := fiber.New(health.ServerConfig(fiber.Config{
 		// WHY ErrorHandler? → centralize panic recovery + structured error response
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 				"error": "internal server error",
 			})
 		},
-	})
+	}))
 
 	// ─── Health ───────────────────────────────────────────────────────────────
 	// WHY ก่อน Routes? → /healthz, /readyz ต้องไม่โดน InternalAuth

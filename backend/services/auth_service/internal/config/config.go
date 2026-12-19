@@ -38,13 +38,17 @@ func LoadConfig() *Config {
 	}
 
 	// Why: แต่ละ service ใช้ prefix ต่างกัน (DB_HOST_AUTH) เพื่อให้อยู่ร่วมกันใน docker-compose ได้
+	// Why: host/port/user/dbname มี fallback ได้เพราะไม่ใช่ความลับ แต่ password ต้องตั้งเอง
 	config := &Config{
 		DBHost:         getEnv("DB_HOST_AUTH", "localhost"),
 		DBPort:         getEnv("DB_PORT_AUTH", "5432"),
 		DBUser:         getEnv("DB_USER_AUTH", "myuser"),
-		DBPassword:     getEnv("DB_PASSWORD_AUTH", "mypassword"),
+		DBPassword:     os.Getenv("DB_PASSWORD_AUTH"),
 		DBName:         getEnv("DB_NAME_AUTH", "auth_db"),
 		GoogleClientID: getEnv("GOOGLE_CLIENT_ID", ""),
+	}
+	if config.DBPassword == "" {
+		panic("DB_PASSWORD_AUTH is required")
 	}
 
 	return config

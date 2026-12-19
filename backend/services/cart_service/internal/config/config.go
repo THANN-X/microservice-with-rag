@@ -26,13 +26,18 @@ func Loadconfig() *Config {
 		}
 		return fallback
 	}
-	return &Config{
+	// Why: host/port/user/dbname มี fallback ได้เพราะไม่ใช่ความลับ แต่ password ต้องตั้งเอง
+	cfg := &Config{
 		DBHost:     getEnv("DB_HOST_CART", "localhost"),
 		DBPort:     getEnv("DB_PORT_CART", "5432"),
 		DBUser:     getEnv("DB_USER_CART", "myuser"),
-		DBPassword: getEnv("DB_PASSWORD_CART", "mypassword"),
+		DBPassword: os.Getenv("DB_PASSWORD_CART"),
 		DBName:     getEnv("DB_NAME_CART", "cart_db"),
 	}
+	if cfg.DBPassword == "" {
+		panic("DB_PASSWORD_CART is required")
+	}
+	return cfg
 }
 
 func (c *Config) GetDSN() string {

@@ -124,10 +124,16 @@ func main() {
 	// ═══════════════════════════════════════════════════════════════════════════
 	// 5) JWT + Security Middleware
 	// ═══════════════════════════════════════════════════════════════════════════
-	jwtSecret := getEnv("JWT_SECRET", "my-secret-key-change-me")
+	// Why: ไม่มี fallback — ถ้าใช้ค่าตายตัวในโค้ด ใครอ่าน repo ก็ปลอม token ได้ ต้องเป็นค่าเดียวกับ auth-service
+	jwtSecret := os.Getenv("JWT_SECRET")
+	if jwtSecret == "" {
+		panic("JWT_SECRET is required (must match auth-service)")
+	}
 	jwtService := jwtutils.NewJWTService(jwtSecret, "ecommerce_app")
+	// Why: log fingerprint แทนตัว secret — เทียบกับ log ของ auth-service ได้ว่าใช้ secret ตรงกันไหม
+	log.Printf("JWT_SECRET fingerprint: %s (must match auth-service)", jwtService.SecretFingerprint())
 
-	app := fiber.New()
+	app := fiber.New(health.ServerConfig(fiber.Config{}))
 
 	// What: /healthz + /readyz — ลงทะเบียนก่อน CORS / rate limiter / GatewayAuth
 	// Why:  ไม่งั้น docker healthcheck โดน 401 และถูกนับเป็น request ใน rate limit

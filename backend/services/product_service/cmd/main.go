@@ -124,7 +124,7 @@ func main() {
 	/********************************************************************************/
 
 	// Setup HTTP Handler & Routes
-	app := fiber.New()
+	app := fiber.New(health.ServerConfig(fiber.Config{}))
 
 	// Health: ต้องลงทะเบียนก่อน route ที่มี InternalAuth
 	sqlDB, err := db.DB()

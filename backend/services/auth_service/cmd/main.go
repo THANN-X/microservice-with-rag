@@ -4,7 +4,7 @@ import (
 	"auth_service/internal/adapter/handler/http"
 	repository "auth_service/internal/adapter/repository/postgres"
 	"authmiddleware"
-	"fmt"
+	"crypto/subtle"
 	"health"
 	"jwtutils"
 	"logs"
@@ -35,26 +35,30 @@ func main() {
 
 	// What: โหลด JWT_SECRET จาก env เพื่อใช้ sign/verify token
 	_ = godotenv.Load()
-	value, _ := os.LookupEnv("JWT_SECRET")
+	// Why:  ไม่มี fallback — ค่าตายตัวในโค้ดทำให้ใครอ่าน repo ก็ปลอม token ได้ จึงหยุด service ตั้งแต่ start
+	value := os.Getenv("JWT_SECRET")
 	if value == "" {
-		// Why: fallback นี้มีไว้สำหรับ local dev เท่านั้น
-		// TODO: ให้ panic หรือ log warning ถ้าไม่มีค่าใน production environment
-		value = "my-secret-key-change-me"
+		panic("JWT_SECRET is required")
+	}
+
+	// What: อ่าน ADMIN_SECRET_KEY ครั้งเดียวตอน start
+	// Why:  ถ้ามี fallback ตายตัว ใครอ่าน repo ก็สร้าง admin เองได้
+	expectedSecret := os.Getenv("ADMIN_SECRET_KEY")
+	if expectedSecret == "" {
+		panic("ADMIN_SECRET_KEY is required")
 	}
 
 	// What: inline middleware สำหรับป้องกัน endpoint สร้าง Admin
 	// Why:  Admin ไม่ควรสมัครเองได้ — ต้องรู้ secret key ของระบบก่อน
 	// TODO: ย้าย adminSecretGuard ออกไปอยู่ใน pkg/middleware เพื่อ reuse ข้าม service
 	adminSecretGuard := func(c *fiber.Ctx) error {
-		expectedSecret := os.Getenv("ADMIN_SECRET_KEY")
-		if expectedSecret == "" {
-			// Why: fallback สำหรับ local dev เท่านั้น ห้ามใช้ใน production
-			expectedSecret = "super-secret-admin-key"
-		}
-
 		// What: ดึง secret จาก request header แล้วเปรียบเทียบกับค่าที่ระบบกำหนด
+		// Why:  ใช้ ConstantTimeCompare แทน != เพราะ != หยุดทันทีที่เจอ byte แรกที่ไม่ตรง
+		//       คนยิง request ซ้ำๆ จับเวลาตอบได้ว่าเดาถูกไปกี่ byte แล้ว → เดา secret ทีละ byte ได้
+		//       ส่วน ConstantTimeCompare ใช้เวลาเท่ากันไม่ว่าจะผิดที่ byte ไหน (ความยาวยังรั่วได้ แต่ไม่พอให้เดาเนื้อหา)
+		//       header ว่างถูกปฏิเสธเสมอ: expectedSecret ห้ามว่างตั้งแต่ start ความยาวจึงไม่มีทางตรงกัน
 		clientSecret := c.Get("X-Admin-Secret")
-		if clientSecret != expectedSecret {
+		if clientSecret == "" || subtle.ConstantTimeCompare([]byte(clientSecret), []byte(expectedSecret)) != 1 {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
 				"error": "Unauthorized: Invalid admin secret key",
 			})
@@ -62,10 +66,10 @@ func main() {
 		return c.Next()
 	}
 
-	fmt.Println(value)
-
 	// What: JWTService ใช้สำหรับ generate และ validate token ทั้ง access และ refresh
 	jwtService := jwtutils.NewJWTService(value, "ecommerce_app")
+	// Why: log fingerprint แทนตัว secret — เทียบกับ log ของ bff ได้ว่าใช้ secret ตรงกันไหม
+	logs.Info("JWT_SECRET fingerprint: " + jwtService.SecretFingerprint() + " (must match bff)")
 
 	// What: สร้าง Service instances — ชั้น Business Logic
 	userService := service.NewUserService(userRepository)
@@ -90,7 +94,7 @@ func main() {
 	defer sqlDB.Close() //nolint:errcheck
 
 	// What: สร้าง Fiber app instance
-	app := fiber.New()
+	app := fiber.New(health.ServerConfig(fiber.Config{}))
 
 	// What: /healthz + /readyz สำหรับ docker healthcheck — ต้องมาก่อน route ที่มี guard
 	checker := health.New("auth").Add("postgres", health.SQL(sqlDB))

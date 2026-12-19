@@ -25,7 +25,7 @@ services:
     container_name: main-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required, set it in .env}
       POSTGRES_MULTIPLE_DATABASES: ${POSTGRES_DB_NAMES}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -93,7 +93,7 @@ services:
     container_name: catalog-mongo
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-admin}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-password}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?MONGO_PASSWORD is required, set it in .env}
       MONGO_INITDB_DATABASE: catalog_db
     volumes:
       - mongo_data:/data/db
@@ -121,10 +121,10 @@ services:
       - DB_PORT_AUTH=5432
       - DB_NAME_AUTH=auth_db
       - DB_USER_AUTH=${APP_DB_USER}
-      - DB_PASSWORD_AUTH=${APP_DB_PASSWORD}
+      - DB_PASSWORD_AUTH=${APP_DB_PASSWORD:?APP_DB_PASSWORD is required, set it in .env}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
-      - JWT_SECRET=${JWT_SECRET}
-      - ADMIN_SECRET_KEY=${ADMIN_SECRET_KEY}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required, set it in .env}
+      - ADMIN_SECRET_KEY=${ADMIN_SECRET_KEY:?ADMIN_SECRET_KEY is required, set it in .env}
     healthcheck: *go-healthcheck
     restart: unless-stopped
 
@@ -146,7 +146,7 @@ services:
       - DB_PORT_PRODUCT=5432
       - DB_NAME_PRODUCT=product_db
       - DB_USER_PRODUCT=${APP_DB_USER}
-      - DB_PASSWORD_PRODUCT=${APP_DB_PASSWORD}
+      - DB_PASSWORD_PRODUCT=${APP_DB_PASSWORD:?APP_DB_PASSWORD is required, set it in .env}
       - KAFKA_BROKERS=kafka:9092
     healthcheck: *go-healthcheck
     restart: unless-stopped
@@ -169,10 +169,12 @@ services:
       - DB_PORT_ORDER=5432
       - DB_NAME_ORDER=order_db
       - DB_USER_ORDER=${APP_DB_USER}
-      - DB_PASSWORD_ORDER=${APP_DB_PASSWORD}
+      - DB_PASSWORD_ORDER=${APP_DB_PASSWORD:?APP_DB_PASSWORD is required, set it in .env}
       - KAFKA_BROKERS=kafka:9092
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY}
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET}
+      # ว่าง = ใช้ Stripe (ต้องมี key + webhook secret) | "stub" = gateway จำลอง ไม่ตัดเงิน ห้ามใช้บน server สาธารณะ
+      - PAYMENT_GATEWAY=${PAYMENT_GATEWAY:-}
       - CATALOG_SERVICE_URL=http://catalog-service-app:3005
     healthcheck: *go-healthcheck
     restart: unless-stopped
@@ -193,7 +195,7 @@ services:
       - DB_PORT_CART=5432
       - DB_NAME_CART=cart_db
       - DB_USER_CART=${APP_DB_USER}
-      - DB_PASSWORD_CART=${APP_DB_PASSWORD}
+      - DB_PASSWORD_CART=${APP_DB_PASSWORD:?APP_DB_PASSWORD is required, set it in .env}
     healthcheck: *go-healthcheck
     restart: unless-stopped
   bff-service-app:
@@ -213,7 +215,7 @@ services:
       # gRPC — AI service
       - AI_SERVICE_URL=ai-service-app:50051
       - ALLOWED_ORIGINS=http://localhost:3000
-      - JWT_SECRET=${JWT_SECRET}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required, set it in .env}
     # WHY service_healthy? BFF เปิดรับ traffic ก็ต่อเมื่อ service ปลายทางต่อ DB ได้แล้วจริง
     #     ไม่ใช่แค่ container start → ลด 502 ช่วง stack เพิ่งขึ้น
     # ai-service ใช้แค่ service_started: โหลดโมเดลนานหลายนาที และ BFF ทำงานต่อได้ถ้ายังไม่มี AI
@@ -260,7 +262,7 @@ services:
     restart: unless-stopped
     environment:
       - APP_PORT=3005
-      - MONGO_URI_CATALOG=mongodb://${MONGO_USER:-admin}:${MONGO_PASSWORD:-password}@catalog-mongo:27017/catalog_db?authSource=admin
+      - MONGO_URI_CATALOG=mongodb://${MONGO_USER:-admin}:${MONGO_PASSWORD:?MONGO_PASSWORD is required, set it in .env}@catalog-mongo:27017/catalog_db?authSource=admin
       - MONGO_DB_CATALOG=catalog_db
       - KAFKA_BROKERS=kafka:9092
     healthcheck: *go-healthcheck
@@ -280,7 +282,7 @@ services:
     restart: unless-stopped
     environment:
       - APP_PORT=3006
-      - MONGO_URI_ORDER_HISTORY=mongodb://${MONGO_USER:-admin}:${MONGO_PASSWORD:-password}@catalog-mongo:27017/order_history_db?authSource=admin
+      - MONGO_URI_ORDER_HISTORY=mongodb://${MONGO_USER:-admin}:${MONGO_PASSWORD:?MONGO_PASSWORD is required, set it in .env}@catalog-mongo:27017/order_history_db?authSource=admin
       - MONGO_DB_ORDER_HISTORY=order_history_db
       - KAFKA_BROKERS=kafka:9092
     healthcheck: *go-healthcheck

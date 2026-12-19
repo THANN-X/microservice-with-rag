@@ -30,12 +30,16 @@ func Loadconfig() *Config {
 		return fallback
 	}
 
+	// Why: host/port/user/dbname มี fallback ได้เพราะไม่ใช่ความลับ แต่ password ต้องตั้งเอง
 	config := &Config{
 		DBHost:     getEnv("DB_HOST_PRODUCT", "localhost"),
 		DBPort:     getEnv("DB_PORT_PRODUCT", "5432"),
 		DBUser:     getEnv("DB_USER_PRODUCT", "myuser"),
-		DBPassword: getEnv("DB_PASSWORD_PRODUCT", "mypassword"),
+		DBPassword: os.Getenv("DB_PASSWORD_PRODUCT"),
 		DBName:     getEnv("DB_NAME_PRODUCT", "product_db"),
+	}
+	if config.DBPassword == "" {
+		panic("DB_PASSWORD_PRODUCT is required")
 	}
 
 	return config
@@ -48,13 +52,11 @@ func (c *Config) GetDSN() string {
 }
 
 func OpenDatabase(dsn string) *gorm.DB {
-	print(dsn)
 	db, err := database.ConnectPostgres(dsn)
 	if err != nil {
 		panic("failed to connect to database")
 	}
 
-	print(db)
 	fmt.Println("Database connected!")
 
 	err = db.AutoMigrate(&entity.ProductEntity{}, &entity.ProductVariantEntity{}, &entity.AttributeEntity{}, &entity.AttributeValueEntity{}, &entity.InboxEventEntity{}, &entity.OutboxEventEntity{}, &entity.CategoryEntity{})
