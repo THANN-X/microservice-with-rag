@@ -396,10 +396,12 @@ Stop the container first (`docker compose stop frontend-app`), since both use po
 Payment confirmation arrives by webhook, not by the checkout response, so an order stays at `AWAITING_PAYMENT` until Stripe calls back. Forward events to the gateway with the Stripe CLI:
 
 ```bash
-stripe listen --forward-to localhost:8080/webhook/payment
+stripe listen --events payment_intent.succeeded,payment_intent.payment_failed --forward-to localhost:8080/webhook/payment
 ```
 
-Put the signing secret it prints into `STRIPE_WEBHOOK_SECRET`. Two things about this endpoint are deliberate: it is exempt from gateway auth (Stripe has no session, the HMAC signature is the authentication), and it answers **200 to event types it does not handle**. Returning an error for those would make Stripe retry with exponential backoff for days and eventually disable the endpoint.
+Put the signing secret it prints into `STRIPE_WEBHOOK_SECRET`, then run `docker compose up -d order-service-app`; `docker restart` keeps the old value. The CLI has to listen on the same Stripe account or sandbox that `STRIPE_SECRET_KEY` belongs to, otherwise no event arrives. In PowerShell, quote the `--events` value, and use `stripe.cmd` if running scripts is disabled.
+
+Two things about this endpoint are deliberate: it is exempt from gateway auth (Stripe has no session, the HMAC signature is the authentication), and it answers **200 to event types it does not handle**. Returning an error for those would make Stripe retry with exponential backoff for days and eventually disable the endpoint.
 
 ---
 
