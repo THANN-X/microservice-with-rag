@@ -1,12 +1,13 @@
 # ไฟล์นี้คือส่วนที่ dev และ prod ใช้ร่วมกัน (service, volume, healthcheck, depends_on)
 #   dev  : docker compose up --build
-#          → compose โหลด docker-compose.override.yml ต่อให้เอง (เปิด port DB/Kafka/Qdrant/admin, frontend hot reload)
+#          → compose โหลด docker-compose.override.yml ต่อให้เอง (เปิด port ให้ใช้จากเครื่องเรา, frontend hot reload)
 #   prod : docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-#          → เปิดแค่ frontend (3000) กับ BFF (8080), ไม่มี pgAdmin / Kafka UI, frontend เป็น standalone image
-# WHY ไม่ใส่ ports ของ DB/Kafka/Qdrant ไว้ที่นี่? merge ปกติของ compose เพิ่ม ports ได้อย่างเดียว
-#     จะลบต้องเขียน `ports: !reset []` ใน prod.yml ทุก service ถ้าลืมตัวเดียว DB ก็เปิดออกนอกเครื่องโดยไม่มีอะไรเตือน
-#     เลยกลับด้าน: ที่นี่ใส่เฉพาะ port ที่ทั้งสองโหมดต้องเปิด ส่วนที่ dev อยากได้เพิ่มไปอยู่ใน override
-#     → ถ้าลืมอะไร ผลคือ dev ขาด port (เห็นทันที) ไม่ใช่ prod เปิดเกิน (ไม่มีใครเห็น)
+#          → เปิดแค่ frontend (3000) กับ BFF (8080) บน 127.0.0.1, ไม่มี pgAdmin / Kafka UI, frontend เป็น standalone image
+# WHY ไม่มี ports ในไฟล์นี้เลย? merge ปกติของ compose เพิ่ม ports ได้อย่างเดียว
+#     ถ้าใส่ "8080:8080" ไว้ที่นี่ แล้ว prod.yml ใส่ "127.0.0.1:8080:8080" จะได้ทั้งสองอัน ไม่ใช่อันหลังทับอันแรก
+#     จะลบต้องเขียน `ports: !reset []` ใน prod.yml ทุก service ถ้าลืมตัวเดียวก็เปิดออกนอกเครื่องโดยไม่มีอะไรเตือน
+#     เลยกลับด้าน: แต่ละโหมดประกาศ port ของตัวเองใน override / prod.yml
+#     → ถ้าลืมอะไร ผลคือ port หายไป (เห็นทันที) ไม่ใช่เปิดเกิน (ไม่มีใครเห็น)
 
 # Healthcheck กลางของ Go service ทุกตัว — ยิง /readyz (เช็ค DB จริง) ที่ port จาก APP_PORT
 # WHY $${APP_PORT}? $$ = escape ของ compose ให้ shell ใน container เป็นคนอ่าน env → ใช้ anchor เดียวได้ทุก service
@@ -200,8 +201,6 @@ services:
       context: .
       dockerfile: backend/bff/Dockerfile
     container_name: bff-service-app
-    ports:
-      - "8080:8080"
     environment:
       - APP_PORT=8080
       # REST Proxy — backend service URLs (ใช้ container name เป็น hostname)
@@ -236,14 +235,12 @@ services:
     healthcheck: *go-healthcheck
     restart: unless-stopped
 
-  # target (dev / prod) และค่าที่ต่างกันอยู่ใน override กับ prod.yml
+  # target (dev / prod), ports และค่าที่ต่างกันอยู่ใน override กับ prod.yml
   frontend-app:
     build:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: frontend-app
-    ports:
-      - "3000:3000"
     depends_on:
       - bff-service-app
     restart: unless-stopped

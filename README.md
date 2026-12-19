@@ -351,8 +351,8 @@ There are two modes, built from the same `docker-compose.yml`:
 | File | Used by | Adds |
 |---|---|---|
 | `docker-compose.yml` | both | every service, volume, healthcheck and `depends_on` |
-| `docker-compose.override.yml` | dev (loaded automatically) | published ports for Postgres, Mongo, Kafka, Qdrant, pgAdmin, Kafka UI; frontend dev server with hot reload |
-| `docker-compose.prod.yml` | prod (named with `-f`) | standalone frontend image, pgAdmin / Kafka UI disabled, log rotation |
+| `docker-compose.override.yml` | dev (loaded automatically) | published ports for the frontend, BFF, Postgres, Mongo, Kafka, Qdrant, pgAdmin, Kafka UI; frontend dev server with hot reload |
+| `docker-compose.prod.yml` | prod (named with `-f`) | frontend and BFF on `127.0.0.1` only, standalone frontend image, real Stripe gateway enforced, pgAdmin / Kafka UI disabled, log rotation |
 
 **Development**
 
@@ -370,9 +370,9 @@ The Go services are rebuilt images in both modes (no hot reload): re-run `docker
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-Only the frontend (`:3000`) and the BFF (`:8080`) are reachable from outside; databases, Kafka and Qdrant talk over the internal network only. pgAdmin and Kafka UI are not started; add `--profile tools` if you need them temporarily, which publishes them on `127.0.0.1:5050` and `127.0.0.1:8081` only (on a remote server, reach them through an SSH tunnel). `BFF_URL` and every `NEXT_PUBLIC_*` value are baked into the frontend bundle at build time from the root `.env`, so changing one means rebuilding the image, not just restarting it. The prod build stops with an error naming any missing `NEXT_PUBLIC_*` key instead of shipping a frontend with empty Google, Stripe or Cloudinary settings.
+Only the frontend (`127.0.0.1:3000`) and the BFF (`127.0.0.1:8080`) are published, and only on the server itself; databases, Kafka and Qdrant talk over the internal network only. **Nothing is reachable from outside until a reverse proxy on the same host** terminates TLS and forwards to those two ports. Publishing them on every interface would let visitors skip the proxy and use plain HTTP. The proxy is not part of this repository yet. Running directly on the host, it forwards to `127.0.0.1`; running as a container, it has to join this Compose network and use `frontend-app:3000` and `bff-service-app:8080`, because `127.0.0.1` there means the proxy's own container. pgAdmin and Kafka UI are not started; add `--profile tools` if you need them temporarily, which publishes them on `127.0.0.1:5050` and `127.0.0.1:8081` only (on a remote server, reach them through an SSH tunnel). `BFF_URL` and every `NEXT_PUBLIC_*` value are baked into the frontend bundle at build time from the root `.env`, so changing one means rebuilding the image, not just restarting it. Prod also ignores `PAYMENT_GATEWAY` from `.env` and always uses Stripe, because the stub gateway approves every charge and accepts unsigned webhooks.
 
-The defaults only work when the browser runs on the same machine as Docker. On a server, set the public addresses in the root `.env` before building:
+Every `NEXT_PUBLIC_*` key and `ALLOWED_ORIGINS` is required: Compose stops with an error naming the missing one, instead of shipping a frontend with empty Google, Stripe or Cloudinary settings, or a chat page that calls `localhost` on the visitor's machine. Compose only checks that a value exists, and `.env.example` contains `localhost` addresses for trying prod on your own machine, so on a server replace these two before building:
 
 ```env
 NEXT_PUBLIC_BFF_URL=https://api.your-domain.example   # what visitors' browsers call for /chat
