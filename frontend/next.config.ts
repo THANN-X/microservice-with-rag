@@ -1,5 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // standalone: next build copies only the files the server actually needs into .next/standalone
+  // so the Docker image runs `node server.js` without the full node_modules or devDependencies
+  output: "standalone",
   images: {
     remotePatterns: [
       {

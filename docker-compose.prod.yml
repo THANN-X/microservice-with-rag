@@ -1,0 +1,118 @@
+# Prod — docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# ต่างจาก dev:
+#   - ไม่เปิด port ของ DB / Kafka / Qdrant (docker-compose.yml ไม่ได้ประกาศไว้ และไฟล์นี้ก็ไม่เพิ่ม)
+#   - frontend :3000 กับ BFF :8080 เปิดแค่บน 127.0.0.1 ของ server
+#     → จากนอกเครื่องเข้าไม่ได้เลยจนกว่าจะมี reverse proxy (TLS) บนเครื่องเดียวกันส่งต่อมาให้
+#   - pgAdmin / Kafka UI ไม่ถูกสร้าง (อยู่ใน profile "tools" ต้องสั่ง --profile tools เองถ้าจำเป็น)
+#   - frontend เป็น standalone image (non-root) ที่ฝัง BFF_URL / NEXT_PUBLIC_* ไว้ตอน build
+#   - log ของทุก container หมุนไฟล์ ไม่โตจนดิสก์เต็ม
+
+# WHY จำกัด log? json-file ค่าเริ่มต้นไม่จำกัดขนาด เครื่อง demo ที่เปิดทิ้งไว้นานๆ ดิสก์เต็มได้
+#     10MB x 3 ไฟล์ต่อ container ยังพอให้ `docker logs` ย้อนดูเหตุการณ์ล่าสุดได้
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    logging: *default-logging
+
+  # WHY profile แทน `pgadmin: !reset null`? ลบทิ้งแล้วเปิดกลับมาชั่วคราวไม่ได้
+  #     profile แค่ปิดไว้ ถ้าต้องใช้จริงสั่ง --profile tools ได้โดยไม่ต้องแก้ไฟล์
+  # WHY ports ที่นี่? ports ใน override ไม่ถูกโหลดตอน prod ถ้าไม่ใส่ เปิด profile แล้วก็เข้าไม่ถึง
+  #     port เปิดเฉพาะตอนสั่ง --profile tools และผูก 127.0.0.1 → คนนอก server เข้าไม่ได้ (ใช้ผ่าน SSH tunnel)
+  pgadmin:
+    profiles: [ "tools" ]
+    ports:
+      - "127.0.0.1:5050:80"
+    logging: *default-logging
+
+  kafka:
+    logging: *default-logging
+
+  kafka-ui:
+    profiles: [ "tools" ]
+    ports:
+      - "127.0.0.1:8081:8080"
+    logging: *default-logging
+
+  mongodb:
+    logging: *default-logging
+
+  auth-service-app:
+    logging: *default-logging
+
+  product-service-app:
+    logging: *default-logging
+
+  order-service-app:
+    environment:
+      # WHY บังคับว่าง? stub อนุมัติทุก charge และไม่ตรวจลายเซ็น webhook → ใครก็ยิง webhook ปลอมว่าจ่ายแล้วได้
+      #     .env ที่ copy มาจากเครื่อง dev อาจมี PAYMENT_GATEWAY=stub ติดมา ค่าตรงนี้ทับให้เสมอ
+      #     ผลคือ prod ต้องมี Stripe key ครบ ไม่งั้น order-service ไม่ start
+      - PAYMENT_GATEWAY=
+    logging: *default-logging
+
+  cart-service-app:
+    logging: *default-logging
+
+  catalog-service-app:
+    logging: *default-logging
+
+  order-history-service-app:
+    logging: *default-logging
+
+  bff-service-app:
+    # WHY 127.0.0.1? TLS จบที่ reverse proxy บนเครื่องเดียวกัน ถ้าเปิดทุก interface
+    #     คนนอกจะเข้า http://<ip>:8080 ตรงๆ ข้าม proxy ไปได้ (ข้อมูลวิ่งแบบไม่เข้ารหัส)
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      # WHY ตั้งจาก .env? origin ของหน้าเว็บ prod คือโดเมนจริง ไม่ใช่ localhost:3000
+      #     ถ้าไม่ตรง browser จะบล็อกทุก request ที่เรียก BFF ตรง (เช่นหน้า chat)
+      # WHY :? ไม่ใช่ default เป็น localhost? ถ้าลืม ทุกอย่างขึ้นปกติ แต่ chat พังเฉพาะกับผู้ใช้จริง
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS in .env to the public frontend origin}
+    logging: *default-logging
+
+  qdrant:
+    logging: *default-logging
+
+  ai-cache-init:
+    logging: *default-logging
+
+  ai-service-app:
+    logging: *default-logging
+
+  frontend-app:
+    build:
+      target: prod
+      # WHY build.args ไม่ใช่ environment? Next.js ฝัง BFF_URL (rewrites) และ NEXT_PUBLIC_* ลง bundle ตอน build
+      #     ตั้งเป็น environment ตอนรันจะไม่มีผล → เปลี่ยนค่าแล้วต้อง build ใหม่
+      # NEXT_PUBLIC_* อ่านจาก .env ที่ root (compose ไม่อ่าน frontend/.env.local)
+      # WHY :? ? ถ้าขาด build จะผ่านแต่ฝังค่าว่าง → login Google / จ่ายเงิน / อัปโหลดรูป พังตอนผู้ใช้กด
+      #     ให้ compose หยุดตั้งแต่ตอนอ่านไฟล์ดีกว่า
+      # NEXT_PUBLIC_BFF_URL คือ URL ที่ browser ของผู้ใช้ใช้เรียก BFF (หน้า chat) → ขึ้น server จริงต้องเป็นโดเมนจริง
+      #     ไม่มี default เป็น localhost เพราะ localhost ใน browser ของผู้ใช้คือเครื่องของเขาเอง
+      args:
+        BFF_URL: http://bff-service-app:8080
+        NEXT_PUBLIC_BFF_URL: ${NEXT_PUBLIC_BFF_URL:?set NEXT_PUBLIC_BFF_URL in .env to the public BFF URL}
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_CLIENT_ID:?set NEXT_PUBLIC_GOOGLE_CLIENT_ID in .env for the prod frontend build}
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:?set NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY in .env for the prod frontend build}
+        NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME: ${NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME:?set NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME in .env for the prod frontend build}
+        NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET: ${NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET:?set NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET in .env for the prod frontend build}
+    # ผูก 127.0.0.1 ด้วยเหตุผลเดียวกับ bff-service-app
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      bff-service-app:
+        condition: service_healthy
+    # image node:alpine มี busybox wget → ใช้เช็คว่า server ตอบจริง ไม่ใช่แค่ process ยังอยู่
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:3000/login || exit 1" ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging: *default-logging

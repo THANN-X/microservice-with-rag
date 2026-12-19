@@ -13,6 +13,7 @@ jobs:
       go: ${{ steps.filter.outputs.go }}
       frontend: ${{ steps.filter.outputs.frontend }}
       ai: ${{ steps.filter.outputs.ai }}
+      docker: ${{ steps.filter.outputs.docker }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -31,6 +32,15 @@ jobs:
               - '.github/workflows/ci.yml'
             ai:
               - 'backend/services/ai_service/**'
+              - '.github/workflows/ci.yml'
+            docker:
+              - '**/Dockerfile'
+              - '**/.dockerignore'
+              - 'docker-compose*.yml'
+              - '.env.example'
+              - 'frontend/package.json'
+              - 'frontend/next.config.ts'
+              - 'frontend/scripts/**'
               - '.github/workflows/ci.yml'
 
   check-go:
@@ -161,8 +171,49 @@ jobs:
       - name: Test (pytest)
         run: pytest -v
 
+  # WHY: job อื่นทดสอบโค้ด แต่ไม่มีใคร build image จริง → target prod พัง, ARG หาย, .dockerignore หลุด
+  #      หรือ compose ของ dev/prod รวมกันไม่ได้ จะรู้ก็ต่อเมื่อมีคนสั่ง prod เอง
+  # ใช้ .env.example เป็น .env → ถ้าเพิ่มตัวแปร :? ใน compose แต่ลืมใส่ใน .env.example job นี้จะแดง
+  # build ทุกตัวยกเว้น ai_service (ใหญ่เกินไปสำหรับทุก PR) เพราะแต่ละ service มี Dockerfile ของตัวเอง
+  # ถ้า build แค่ตัวแทน Dockerfile ของตัวอื่นพังก็ยังเขียว
+  check-docker:
+    needs: detect
+    if: ${{ needs.detect.outputs.docker == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Render compose (dev + prod)
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
+
+      # WHY ดึงรายชื่อจาก compose แทนการพิมพ์ไว้? เพิ่ม service ใหม่แล้วลืมมาแก้ที่นี่ จะไม่มีอะไรเตือน
+      # ต้องเช็คว่าไม่ว่าง เพราะ `compose build` ที่ไม่มีชื่อ service จะ build ทั้งหมดรวม ai_service
+      - name: List images to build
+        run: |
+          services=$(docker compose -f docker-compose.yml -f docker-compose.prod.yml config --format json \
+            | jq -r '[.services | to_entries[] | select(.value.build and .key != "ai-service-app") | .key] | join(" ")')
+          [ -n "$services" ] || { echo "no service with a build section found"; exit 1; }
+          echo "building: $services"
+          echo "SERVICES=$services" >> "$GITHUB_ENV"
+
+      - name: Build prod images
+        run: |
+          # shellcheck disable=SC2086 # ตั้งใจให้แยกเป็นหลายชื่อ service
+          docker compose -p ci -f docker-compose.yml -f docker-compose.prod.yml build $SERVICES
+
+      - name: Images run as non-root
+        run: |
+          for svc in $SERVICES; do
+            uid=$(docker run --rm --entrypoint id "ci-$svc" -u)
+            echo "ci-$svc runs as uid $uid"
+            [ "$uid" != "0" ] || { echo "ci-$svc runs as root"; exit 1; }
+          done
+
   ci-gate:
-      needs: [detect, check-go, lint-python, test-python, build-frontend]
+      needs: [detect, check-go, lint-python, test-python, build-frontend, check-docker]
       if: always()
       runs-on: ubuntu-latest
       steps:

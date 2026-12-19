@@ -1,0 +1,63 @@
+# Dev — `docker compose up` โหลดไฟล์นี้ต่อจาก docker-compose.yml ให้อัตโนมัติ
+# WHY ใช้ชื่อ override? คำสั่งเดิม `docker compose up --build` ยังเป็น dev เหมือนเดิม ไม่ต้องจำ -f
+#     ส่วน prod ต้องพิมพ์ -f docker-compose.prod.yml เอง → เปิด prod โดยไม่ตั้งใจยาก
+
+services:
+  # เปิด port ให้เครื่องเราต่อตรงได้ (psql, mongosh, kafka CLI, Qdrant dashboard, DBeaver ฯลฯ)
+  # WHY 127.0.0.1? "5432:5432" เฉยๆ = เปิดทุก network ของเครื่อง → ต่อ Wi-Fi สาธารณะแล้วคนอื่นต่อเข้ามาได้
+  #     Kafka กับ Qdrant ไม่มีรหัสผ่าน ส่วน DB กับ pgAdmin ใช้รหัสง่ายๆ ตอน dev กันบ่อย → ผูกไว้กับเครื่องตัวเองเท่านั้น
+  db:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  pgadmin:
+    ports:
+      - "127.0.0.1:5050:80"
+
+  kafka:
+    # 9094 = listener EXTERNAL (advertised เป็น localhost:9094) สำหรับ client ที่รันนอก Docker
+    ports:
+      - "127.0.0.1:9094:9094"
+
+  kafka-ui:
+    ports:
+      - "127.0.0.1:8081:8080"
+
+  mongodb:
+    ports:
+      - "127.0.0.1:27017:27017"
+
+  qdrant:
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+
+  # สองตัวนี้ไม่ผูก 127.0.0.1 เหมือนข้างบน เพราะเป็นส่วนที่ตั้งใจให้ผู้ใช้เข้า (BFF ตรวจ JWT เอง) ส่วน prod ผูกไว้ ดู prod.yml
+  bff-service-app:
+    ports:
+      - "8080:8080"
+
+  frontend-app:
+    build:
+      target: dev
+    ports:
+      - "3000:3000"
+    # WHY webpack + polling แทน Turbopack (npm run dev)? Docker Desktop บน Windows ไม่ส่ง event "ไฟล์เปลี่ยน"
+    #     ผ่าน bind mount เข้า container → watcher ต้อง poll เอง
+    #     ลองแล้ว: Turbopack ไม่เห็นการแก้ไฟล์เลยแม้ตั้ง watchOptions.pollIntervalMs
+    #     ส่วน webpack + WATCHPACK_POLLING เห็นภายในไม่กี่วินาที
+    # คำสั่งจริงอยู่ใน package.json (dev:docker) ที่เดียวกับ dev → เพิ่ม flag ทีหลังจะไม่หลุดกัน
+    command: [ "npm", "run", "dev:docker" ]
+    environment:
+      # rewrites อ่านค่าตอน next dev start, server-fetch.ts อ่านตอน request → ใช้ชื่อ container
+      - BFF_URL=http://bff-service-app:8080
+      # browser อยู่นอก Docker network → เรียก BFF ผ่าน port ที่เปิดไว้
+      - NEXT_PUBLIC_BFF_URL=http://localhost:8080
+      - WATCHPACK_POLLING=true
+    # NEXT_PUBLIC_* อื่นๆ next dev อ่านจาก frontend/.env.local ที่ติดมากับ bind mount (เหมือนรัน npm run dev ในเครื่อง)
+    volumes:
+      # โค้ดในเครื่อง → แก้ไฟล์แล้ว next dev compile ใหม่ทันที (hot reload)
+      - ./frontend:/app
+      # WHY anonymous volume? กันไม่ให้ bind mount เอา node_modules (build บน Windows) กับ .next ในเครื่องมาทับของใน container
+      - /app/node_modules
+      - /app/.next

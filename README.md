@@ -317,7 +317,9 @@ microservice-with-rag/
 │       └── ai_service/           # Python · gRPC · RAG (Qdrant + Gemini)
 ├── frontend/                     # Next.js 16 · React 19 · Tailwind v4
 ├── docker-entrypoint-initdb.d/   # Multi-database Postgres init script
-└── docker-compose.yml            # Full local stack
+├── docker-compose.yml            # Services shared by dev and prod
+├── docker-compose.override.yml   # Dev additions (published ports, frontend hot reload), auto-loaded
+└── docker-compose.prod.yml       # Prod additions (standalone frontend, no admin tools, log rotation)
 ```
 
 ---
@@ -342,15 +344,44 @@ cd microservice-with-rag
 
 Create a `.env` file in the project root (see [Environment Variables](#-environment-variables) below).
 
-### 3. Start the backend stack
+### 3. Start the stack
+
+There are two modes, built from the same `docker-compose.yml`:
+
+| File | Used by | Adds |
+|---|---|---|
+| `docker-compose.yml` | both | every service, volume, healthcheck and `depends_on` |
+| `docker-compose.override.yml` | dev (loaded automatically) | published ports for the frontend, BFF, Postgres, Mongo, Kafka, Qdrant, pgAdmin, Kafka UI; frontend dev server with hot reload |
+| `docker-compose.prod.yml` | prod (named with `-f`) | frontend and BFF on `127.0.0.1` only, standalone frontend image, real Stripe gateway enforced, pgAdmin / Kafka UI disabled, log rotation |
+
+**Development**
 
 ```bash
 docker compose up --build
 ```
 
-This launches all databases, Kafka, the Go microservices, the AI service, and the developer UIs.
+The app is at **http://localhost:3000**, with the BFF on `:8080`, pgAdmin on `:5050`, Kafka UI on `:8081`, Postgres `:5432`, Mongo `:27017`, Kafka `:9094` and Qdrant `:6333`. Those database and admin ports are bound to `127.0.0.1`, so they are reachable from your machine but not from other devices on the same network (Kafka and Qdrant have no authentication). The frontend container mounts `./frontend`, so edits show up without a rebuild; `NEXT_PUBLIC_*` values come from `frontend/.env.local` as they do with a local `npm run dev`. It runs `next dev --webpack` with polling, because Docker Desktop on Windows does not pass file-change events through a bind mount and Turbopack never sees the edits. After changing `frontend/package.json`, start it with `docker compose up --build -V frontend-app`: `node_modules` lives in an anonymous volume, and without `-V` Compose keeps the old one even though the image was rebuilt.
 
-### 4. Run the frontend
+The Go services are rebuilt images in both modes (no hot reload): re-run `docker compose up --build <service>` after changing one.
+
+**Production**
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+Only the frontend (`127.0.0.1:3000`) and the BFF (`127.0.0.1:8080`) are published, and only on the server itself; databases, Kafka and Qdrant talk over the internal network only. **Nothing is reachable from outside until a reverse proxy on the same host** terminates TLS and forwards to those two ports. Publishing them on every interface would let visitors skip the proxy and use plain HTTP. The proxy is not part of this repository yet. Running directly on the host, it forwards to `127.0.0.1`; running as a container, it has to join this Compose network and use `frontend-app:3000` and `bff-service-app:8080`, because `127.0.0.1` there means the proxy's own container. pgAdmin and Kafka UI are not started; add `--profile tools` if you need them temporarily, which publishes them on `127.0.0.1:5050` and `127.0.0.1:8081` only (on a remote server, reach them through an SSH tunnel). `BFF_URL` and every `NEXT_PUBLIC_*` value are baked into the frontend bundle at build time from the root `.env`, so changing one means rebuilding the image, not just restarting it. Prod also ignores `PAYMENT_GATEWAY` from `.env` and always uses Stripe, because the stub gateway approves every charge and accepts unsigned webhooks.
+
+Every `NEXT_PUBLIC_*` key and `ALLOWED_ORIGINS` is required: Compose stops with an error naming the missing one, instead of shipping a frontend with empty Google, Stripe or Cloudinary settings, or a chat page that calls `localhost` on the visitor's machine. Compose only checks that a value exists, and `.env.example` contains `localhost` addresses for trying prod on your own machine, so on a server replace these two before building:
+
+```env
+NEXT_PUBLIC_BFF_URL=https://api.your-domain.example   # what visitors' browsers call for /chat
+ALLOWED_ORIGINS=https://your-domain.example           # the frontend origin the BFF accepts (CORS)
+```
+
+Every application image runs as a non-root user (UID `10001`, `node` for the frontend). A one-shot `ai-cache-init` container hands the model cache volume to that user before the AI service starts, so a cache downloaded by an older root-run image keeps working without re-downloading the ~2GB model.
+
+### 4. Run the frontend outside Docker (optional)
 
 ```bash
 cd frontend
@@ -358,19 +389,19 @@ npm install
 npm run dev
 ```
 
-The app will be available at **http://localhost:3000**.
-
-A `frontend/Dockerfile` (Node 22, dev server) is included as well -- uncomment the `frontend-app` block in `docker-compose.yml` to run the whole stack, frontend included, with a single `docker compose up`.
+Stop the container first (`docker compose stop frontend-app`), since both use port 3000. To try the production build locally, run `npm run build && npm start`. The build uses `output: "standalone"`, so `npm start` runs `.next/standalone/server.js` rather than `next start`; a `postbuild` step copies `.next/static` (and `public/`, if present) next to it.
 
 ### 5. Stripe webhooks in local development
 
 Payment confirmation arrives by webhook, not by the checkout response, so an order stays at `AWAITING_PAYMENT` until Stripe calls back. Forward events to the gateway with the Stripe CLI:
 
 ```bash
-stripe listen --forward-to localhost:8080/webhook/payment
+stripe listen --events payment_intent.succeeded,payment_intent.payment_failed --forward-to localhost:8080/webhook/payment
 ```
 
-Put the signing secret it prints into `STRIPE_WEBHOOK_SECRET`. Two things about this endpoint are deliberate: it is exempt from gateway auth (Stripe has no session, the HMAC signature is the authentication), and it answers **200 to event types it does not handle**. Returning an error for those would make Stripe retry with exponential backoff for days and eventually disable the endpoint.
+Put the signing secret it prints into `STRIPE_WEBHOOK_SECRET`, then run `docker compose up -d order-service-app`; `docker restart` keeps the old value. The CLI has to listen on the same Stripe account or sandbox that `STRIPE_SECRET_KEY` belongs to, otherwise no event arrives. In PowerShell, quote the `--events` value, and use `stripe.cmd` if running scripts is disabled.
+
+Two things about this endpoint are deliberate: it is exempt from gateway auth (Stripe has no session, the HMAC signature is the authentication), and it answers **200 to event types it does not handle**. Returning an error for those would make Stripe retry with exponential backoff for days and eventually disable the endpoint.
 
 ---
 

@@ -1,3 +1,14 @@
+# ไฟล์นี้คือส่วนที่ dev และ prod ใช้ร่วมกัน (service, volume, healthcheck, depends_on)
+#   dev  : docker compose up --build
+#          → compose โหลด docker-compose.override.yml ต่อให้เอง (เปิด port ให้ใช้จากเครื่องเรา, frontend hot reload)
+#   prod : docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#          → เปิดแค่ frontend (3000) กับ BFF (8080) บน 127.0.0.1, ไม่มี pgAdmin / Kafka UI, frontend เป็น standalone image
+# WHY ไม่มี ports ในไฟล์นี้เลย? merge ปกติของ compose เพิ่ม ports ได้อย่างเดียว
+#     ถ้าใส่ "8080:8080" ไว้ที่นี่ แล้ว prod.yml ใส่ "127.0.0.1:8080:8080" จะได้ทั้งสองอัน ไม่ใช่อันหลังทับอันแรก
+#     จะลบต้องเขียน `ports: !reset []` ใน prod.yml ทุก service ถ้าลืมตัวเดียวก็เปิดออกนอกเครื่องโดยไม่มีอะไรเตือน
+#     เลยกลับด้าน: แต่ละโหมดประกาศ port ของตัวเองใน override / prod.yml
+#     → ถ้าลืมอะไร ผลคือ port หายไป (เห็นทันที) ไม่ใช่เปิดเกิน (ไม่มีใครเห็น)
+
 # Healthcheck กลางของ Go service ทุกตัว — ยิง /readyz (เช็ค DB จริง) ที่ port จาก APP_PORT
 # WHY $${APP_PORT}? $$ = escape ของ compose ให้ shell ใน container เป็นคนอ่าน env → ใช้ anchor เดียวได้ทุก service
 # WHY wget? image runtime เป็น alpine มี busybox wget ติดมา ไม่ต้องลง curl เพิ่ม
@@ -19,8 +30,6 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./docker-entrypoint-initdb.d:/docker-entrypoint-initdb.d
-    ports:
-      - "5432:5432"
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d auth_db" ]
       interval: 5s
@@ -35,8 +44,6 @@ services:
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
-    ports:
-      - "5050:80"
     depends_on:
       - db
     restart: unless-stopped
@@ -44,8 +51,6 @@ services:
   kafka:
     image: confluentinc/cp-kafka:7.5.0
     container_name: kafka
-    ports:
-      - "9094:9094"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT'
@@ -76,8 +81,6 @@ services:
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
     container_name: kafka-ui
-    ports:
-      - "8081:8080"
     environment:
       - KAFKA_CLUSTERS_0_NAME=local
       - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:9092
@@ -88,8 +91,6 @@ services:
   mongodb:
     image: mongo:7
     container_name: catalog-mongo
-    ports:
-      - "27017:27017"
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-admin}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?MONGO_PASSWORD is required, set it in .env}
@@ -202,8 +203,6 @@ services:
       context: .
       dockerfile: backend/bff/Dockerfile
     container_name: bff-service-app
-    ports:
-      - "8080:8080"
     environment:
       - APP_PORT=8080
       # REST Proxy — backend service URLs (ใช้ container name เป็น hostname)
@@ -238,23 +237,15 @@ services:
     healthcheck: *go-healthcheck
     restart: unless-stopped
 
-  # frontend-app:
-  #   build:
-  #     context: ./frontend
-  #     dockerfile: Dockerfile
-  #   container_name: frontend-app
-  #   ports:
-  #     - "3000:3000"
-  #   environment:
-  #     - NEXT_PUBLIC_BFF_URL=http://localhost:8080
-  #     - BFF_URL=http://bff-service-app:8080
-  #   depends_on:
-  #     - bff-service-app
-  #   restart: unless-stopped
-  #   volumes:
-  #     - ./frontend:/app
-  #     - /app/node_modules
-  #     - /app/.next
+  # target (dev / prod), ports และค่าที่ต่างกันอยู่ใน override กับ prod.yml
+  frontend-app:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: frontend-app
+    depends_on:
+      - bff-service-app
+    restart: unless-stopped
 
   catalog-service-app:
     build:
@@ -299,9 +290,6 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.12.5
     container_name: qdrant
-    ports:
-      - "6333:6333"
-      - "6334:6334"
     volumes:
       - qdrant_data:/qdrant/storage
     restart: unless-stopped
@@ -312,6 +300,19 @@ services:
       retries: 5
       start_period: 10s
 
+  # One-shot: ให้ user app (UID 10001) ของ ai-service-app เป็นเจ้าของ cache โมเดล แล้วจบ
+  # WHY? volume ที่สร้างตอน ai_service ยังรันเป็น root มีไฟล์ของ root อยู่ → app เขียน lock file ไม่ได้
+  #     แก้ด้วย chown ทุกครั้งที่ up แทนการลบ volume (ไม่ต้องโหลดโมเดล ~2GB ใหม่)
+  # WHY แยก service แทน entrypoint ใน ai_service? image ของ ai_service ไม่ต้องมีขั้นไหนที่รันเป็น root เลย
+  #     และ chown ไม่กี่สิบไฟล์ใช้เวลาไม่ถึงวินาที รันซ้ำทุกครั้งก็ไม่เสียอะไร
+  ai-cache-init:
+    image: alpine:3.22
+    user: root
+    command: [ "chown", "-R", "10001:10001", "/home/app/.cache/huggingface" ]
+    volumes:
+      - huggingface_cache:/home/app/.cache/huggingface
+    restart: "no"
+
   ai-service-app:
     build:
       context: .
@@ -321,6 +322,8 @@ services:
       - "50051"
       - "8000"
     depends_on:
+      ai-cache-init:
+        condition: service_completed_successfully
       qdrant:
         condition: service_healthy
       kafka:
@@ -340,8 +343,10 @@ services:
       # RAG retrieval ปรับได้โดยไม่ต้อง rebuild image
       - RAG_TOP_K=${RAG_TOP_K:-5}
       - RAG_SCORE_THRESHOLD=${RAG_SCORE_THRESHOLD:-0.45}
+    # WHY path นี้? image รันเป็น user app (ไม่ใช่ root) และตั้ง HF_HOME ไว้ที่นี่
+    #     ยังใช้ volume เดิม (โมเดลที่โหลดไว้ไม่หาย) ส่วนเจ้าของไฟล์ ai-cache-init แก้ให้ก่อน start
     volumes:
-      - huggingface_cache:/root/.cache/huggingface
+      - huggingface_cache:/home/app/.cache/huggingface
     # BGE-M3 กินราว 2.3GB ตอนโหลด จำกัดไว้เพื่อให้ container นี้ตายเดี่ยว
     # ไม่ลาก container อื่นใน stack ล้มตามไปด้วย (เคยเกิดตอนโหลดโมเดลซ้อนสองตัว)
     mem_limit: 6g

@@ -1,20 +1,27 @@
+# WHY ทุก pattern ขึ้นต้นด้วย **/ ?
+#     .dockerignore จับ path เทียบกับรากของ build context (root ของ repo) เท่านั้น
+#     `.env` เฉยๆ จับได้แค่ ./.env ไม่ได้จับ backend/services/ai_service/.env
+#     เคยหลุดจริง: image ai_service มี .env (GOOGLE_API_KEY) กับ .venv 1.4GB ติดไปด้วย เพราะ Dockerfile copy ทั้งโฟลเดอร์
+#     **/ = ทุกระดับความลึก รวมชั้นบนสุดด้วย
+
 # --- Git & Version Control (สำคัญมาก ไฟล์พวกนี้ใหญ่) ---
-.git
-.gitignore
-.dockerignore
+**/.git
+**/.gitignore
+**/.dockerignore
 
 # --- IDE & System Files ---
-.vscode
-.idea
-.DS_Store
-Thumbs.db
+**/.vscode
+**/.idea
+**/.DS_Store
+**/Thumbs.db
 
 # --- Secrets & Environment (ห้ามหลุดเข้าไปใน Image เด็ดขาด!) ---
-.env
-.env.*
-*.pem
-*.key
-*.pub
+# ค่าที่ container ต้องใช้มาทาง environment ใน docker-compose.yml เท่านั้น
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.pub
 
 # --- Docker Compose ---
 # เราไม่ต้องการไฟล์ compose ในตัว image เพราะมันมีไว้ run ข้างนอก
@@ -25,32 +32,45 @@ docker-compose.*.yml
 # Frontend (Node/React/Next)
 # ==========================
 
-# สำคัญที่สุด! เราต้องไป npm install ใหม่ใน Docker 
+# สำคัญที่สุด! เราต้องไป npm install ใหม่ใน Docker
 # เพราะ OS เครื่องเรากับ Docker ไม่เหมือนกัน (เช่น Mac vs Linux)
-node_modules/
-npm-debug.log
-yarn-error.log
+**/node_modules/
+**/npm-debug.log
+**/yarn-error.log
 
 # ไฟล์ Build เก่าๆ ในเครื่องเรา ไม่ต้องเอาไป เราจะไป Build ใหม่ใน Docker
-.next/
-out/
-build/
-dist/
-coverage/
+**/.next/
+**/out/
+**/build/
+**/dist/
+**/coverage/
 
 # ==========================
 # Backend (Go)
 # ==========================
 
 # ไฟล์ Binary ที่ Build ในเครื่องเรา (Run ใน Linux ไม่ได้)
-*.exe
-*.test
+**/*.exe
+**/*.test
 # หรือถ้า Binary ไม่มีนามสกุล ก็ให้ระบุชื่อโฟลเดอร์ output แทน เช่น
 # /bin/
 
 # Go Workspace (Local dev only)
-go.work
-go.work.sum
+**/go.work
+**/go.work.sum
 
 # Vendor (ถ้าไม่ได้ใช้ mode vendor ก็ไม่ต้องเอาขึ้น ไป load ใหม่เอา)
-vendor/
+**/vendor/
+
+# ==========================
+# Backend (Python / ai_service)
+# ==========================
+
+# virtualenv ในเครื่อง (Windows) ใช้ใน Linux ไม่ได้ และใหญ่ราว 1.4GB — image ลง package เองด้วย pip
+**/.venv/
+**/venv/
+# ไฟล์ที่ Python / pytest / ruff สร้างเองตอนรันในเครื่อง เปลี่ยนบ่อย → ถ้าหลุดเข้าไป layer cache พังทุกครั้ง
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.ruff_cache/
