@@ -86,7 +86,7 @@ func main() {
 	go messaging.RunConsumerGroup(ctx, "catalog", consumerGrp, []string{kafkaTopic}, groupHandler)
 
 	// --- HTTP server ---
-	app := fiber.New()
+	app := fiber.New(health.ServerConfig(fiber.Config{}))
 
 	checker := health.New("catalog").Add("mongo", func(ctx context.Context) error {
 		return mongoClient.Ping(ctx, nil)

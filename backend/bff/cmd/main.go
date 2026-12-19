@@ -133,7 +133,7 @@ func main() {
 	// Why: log fingerprint แทนตัว secret — เทียบกับ log ของ auth-service ได้ว่าใช้ secret ตรงกันไหม
 	log.Printf("JWT_SECRET fingerprint: %s (must match auth-service)", jwtService.SecretFingerprint())
 
-	app := fiber.New()
+	app := fiber.New(health.ServerConfig(fiber.Config{}))
 
 	// What: /healthz + /readyz — ลงทะเบียนก่อน CORS / rate limiter / GatewayAuth
 	// Why:  ไม่งั้น docker healthcheck โดน 401 และถูกนับเป็น request ใน rate limit

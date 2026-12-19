@@ -38,7 +38,7 @@ func (h *userHandler) GetProfile(c *fiber.Ctx) error {
 	}
 
 	// What: เรียก service ดึงโปรไฟล์
-	user, err := h.userSvc.GetProfile(c.Context(), uint(targetID))
+	user, err := h.userSvc.GetProfile(c.UserContext(), uint(targetID))
 	if err != nil {
 		return httpcore.HandleError(c, err)
 	}
@@ -52,7 +52,7 @@ func (h *userHandler) GetProfile(c *fiber.Ctx) error {
 // 	// What: ดึง user_id จาก context ที่ authMiddleware inject ไว้
 // 	userID := c.Locals("user_id").(uint)
 
-// 	user, err := h.userSvc.GetProfile(c.Context(), uint(userID))
+// 	user, err := h.userSvc.GetProfile(c.UserContext(), uint(userID))
 // 	if err != nil {
 // 		return httpcore.HandleError(c, err)
 // 	}
@@ -73,7 +73,7 @@ func (h *userHandler) RegisterUser(c *fiber.Ctx) error {
 		return httpcore.HandleError(c, errs.NewValidationError("Validation failed: "+err.Error()))
 	}
 
-	newUser, err := h.userSvc.RegisterUser(c.Context(), req, req.Password)
+	newUser, err := h.userSvc.RegisterUser(c.UserContext(), req, req.Password)
 	if err != nil {
 		return httpcore.HandleError(c, err)
 	}
@@ -103,7 +103,7 @@ func (h *userHandler) ChangePassword(c *fiber.Ctx) error {
 		return httpcore.HandleError(c, errs.NewValidationError("Validation failed: "+err.Error()))
 	}
 
-	err = h.userSvc.ChangePassword(c.Context(), uint(id), req.OldPassword, req.NewPassword)
+	err = h.userSvc.ChangePassword(c.UserContext(), uint(id), req.OldPassword, req.NewPassword)
 	if err != nil {
 		return httpcore.HandleError(c, err)
 	}
@@ -134,7 +134,7 @@ func (h *userHandler) UpdateProfile(c *fiber.Ctx) error {
 		return httpcore.HandleError(c, errs.NewValidationError("Validation failed: "+err.Error()))
 	}
 
-	user, err := h.userSvc.UpdateUserProfile(c.Context(), uint(id), req)
+	user, err := h.userSvc.UpdateUserProfile(c.UserContext(), uint(id), req)
 	if err != nil {
 		return httpcore.HandleError(c, err)
 	}

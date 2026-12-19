@@ -38,14 +38,28 @@ func NewAIGRPCClient(address string) (port.AIClientPort, error) {
 }
 
 func (c *AIGRPCClient) ChatStream(ctx context.Context, message string, sessionID string, ch chan<- *dto.ChatResponseChunk) error {
+	// send ส่ง chunk ให้ handler หรือยอมแพ้เมื่อ ctx จบ
+	// WHY ไม่ส่ง `ch <- chunk` ตรง ๆ? ถ้า client หลุด handler เลิกอ่าน ch แล้ว
+	//   → ส่งตรง ๆ จะ block ตลอดไป = goroutine + gRPC stream รั่วทุกครั้งที่มีคนปิด tab กลางคำตอบ
+	send := func(chunk *dto.ChatResponseChunk) bool {
+		select {
+		case ch <- chunk:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+
 	stream, err := c.client.Chat(ctx, &aipb.ChatRequest{
 		Message:   message,
 		SessionId: sessionID,
 	})
 	if err != nil {
-		ch <- &dto.ChatResponseChunk{
-			EventType:   "error",
-			TextContent: "AI service connection error: " + err.Error(),
+		if ctx.Err() == nil {
+			send(&dto.ChatResponseChunk{
+				EventType:   "error",
+				TextContent: "AI service connection error: " + err.Error(),
+			})
 		}
 		return fmt.Errorf("AI service chat stream error: %w", err)
 	}
@@ -56,17 +70,22 @@ func (c *AIGRPCClient) ChatStream(ctx context.Context, message string, sessionID
 			break
 		}
 		if err != nil {
-			ch <- &dto.ChatResponseChunk{
-				EventType:   "error",
-				TextContent: err.Error(),
+			// ctx จบ (client หลุด / หมดเวลา / server ปิด) → handler รู้เหตุผลเองและเขียน error ให้ client แล้ว
+			if ctx.Err() == nil {
+				send(&dto.ChatResponseChunk{
+					EventType:   "error",
+					TextContent: err.Error(),
+				})
 			}
 			return fmt.Errorf("error receiving from AI service stream: %w", err)
 		}
 
-		ch <- &dto.ChatResponseChunk{
+		if !send(&dto.ChatResponseChunk{
 			EventType:   resp.EventType,
 			TextContent: resp.TextContent,
 			ProductIDs:  resp.ProductIds,
+		}) {
+			return ctx.Err()
 		}
 	}
 

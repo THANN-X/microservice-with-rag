@@ -37,7 +37,7 @@ func (h *adminHandler) RegisterAdmin(c *fiber.Ctx) error {
 
 	// What: เรียก service สร้าง admin โดยส่ง password แยกออกมา
 	// Why: service จะ hash password เอง ไม่ใช่ handler
-	newAdmin, err := h.adminSvc.RegisterAdmin(c.Context(), req, req.Password)
+	newAdmin, err := h.adminSvc.RegisterAdmin(c.UserContext(), req, req.Password)
 	if err != nil {
 		return httpcore.HandleError(c, err)
 	}

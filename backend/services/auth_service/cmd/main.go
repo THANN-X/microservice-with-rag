@@ -94,7 +94,7 @@ func main() {
 	defer sqlDB.Close() //nolint:errcheck
 
 	// What: สร้าง Fiber app instance
-	app := fiber.New()
+	app := fiber.New(health.ServerConfig(fiber.Config{}))
 
 	// What: /healthz + /readyz สำหรับ docker healthcheck — ต้องมาก่อน route ที่มี guard
 	checker := health.New("auth").Add("postgres", health.SQL(sqlDB))
