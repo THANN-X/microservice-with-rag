@@ -27,6 +27,16 @@ type OrderCommandRepository interface {
 	//   - Load แบบ lazy อาจทำให้ domain logic ทำงานกับข้อมูลไม่ครบ
 	GetOrderByID(ctx context.Context, id string) (*domain.Order, error)
 
+	// GetOrderByIDForUpdate เหมือน GetOrderByID แต่ lock แถว order ไว้จนจบ TX (SELECT ... FOR UPDATE)
+	// ต้องเรียกใน RunInTx เท่านั้น — นอก TX lock ถูกปล่อยทันทีหลัง query จบ (autocommit) = ไม่มีผล
+	// WHY ต้องมี?
+	//   - ทุก command path เป็นแบบ load → เปลี่ยน status ใน domain → UPDATE
+	//   - ถ้าสอง path โหลดพร้อมกันโดยไม่ lock ทั้งคู่เห็นสถานะเดิม แล้วตัวที่ commit ทีหลังเขียนทับตัวแรก
+	//     เช่น webhook จ่ายเงินสำเร็จ (PAID) ทับ PaymentTimeoutChecker ที่เพิ่ง CANCELLED + คืน stock ไปแล้ว
+	//   - lock แล้วตัวที่สองต้องรอ พอได้แถวมาก็เห็นสถานะล่าสุด domain จะปฏิเสธ transition ที่ไม่ถูกเอง
+	// NOTE: lock order ก่อนแตะ payment เสมอ ทุก path ใช้ลำดับเดียวกัน → ไม่เกิด deadlock
+	GetOrderByIDForUpdate(ctx context.Context, id string) (*domain.Order, error)
+
 	// UpdateOrderStatus ทำ targeted UPDATE เฉพาะ status field
 	// WHY ไม่ใช้ full Save?
 	//   - ป้องกัน race condition กับ concurrent updates (e.g. timeout worker + user cancel)

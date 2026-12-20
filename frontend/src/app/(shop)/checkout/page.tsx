@@ -118,11 +118,9 @@ function CheckoutForm() {
 
   const items = cart?.items || [];
   const subtotal = items.reduce((sum, i) => sum + (i.price || 0) * i.quantity, 0);
-  const shipping = 50;
-  const total = subtotal + shipping;
 
-  // snapshot ยอดรวมก่อน clear cart (ใช้แสดงบน QR screen หลัง clearCart() แล้ว)
-  const [snapshotTotal, setSnapshotTotal] = useState<number>(0);
+  // ยอดที่ backend เก็บจริง (ใช้แสดงบน QR screen หลัง clearCart() แล้ว)
+  const [chargedAmount, setChargedAmount] = useState<number>(0);
 
   const canSubmit =
     !!stripe &&
@@ -268,7 +266,7 @@ function CheckoutForm() {
     const qrUrl = payRes.payment.qr_image_url;
     if (!qrUrl) throw new Error("ไม่ได้รับ QR Code จาก server กรุณาลองใหม่");
 
-    setSnapshotTotal(total); // snapshot ยอดก่อน clear cart
+    setChargedAmount(payRes.payment.amount);
     setPendingOrderId(null);
     await clearCart();
     setQrImageUrl(qrUrl);
@@ -310,7 +308,7 @@ function CheckoutForm() {
           qr_code_2
         </span>
         <h2 className="text-2xl font-black text-on-surface">สแกน QR เพื่อชำระเงิน</h2>
-        <p className="text-sm text-on-surface-variant">ยอดชำระ <span className="font-bold text-primary">{formatBaht(snapshotTotal)}</span></p>
+        <p className="text-sm text-on-surface-variant">ยอดชำระ <span className="font-bold text-primary">{formatBaht(chargedAmount)}</span></p>
         <div className="bg-white p-4 rounded-2xl shadow-lg border border-outline-variant/20">
           <Image src={qrImageUrl} alt="PromptPay QR Code" width={240} height={240} />
         </div>
@@ -618,11 +616,11 @@ function CheckoutForm() {
                 <span>ยอดรวมสินค้า</span><span className="font-medium">{formatBaht(subtotal)}</span>
               </div>
               <div className="flex justify-between text-sm text-on-surface-variant">
-                <span>ค่าจัดส่ง</span><span className="font-medium">{formatBaht(shipping)}</span>
+                <span>ค่าจัดส่ง</span><span className="font-medium text-primary">ฟรี</span>
               </div>
               <div className="flex justify-between items-end pt-4 mt-1 border-t border-outline-variant/10">
                 <span className="font-bold text-on-surface">ยอดชำระสุทธิ</span>
-                <span className="text-xl font-black text-primary">{formatBaht(total)}</span>
+                <span className="text-xl font-black text-primary">{formatBaht(subtotal)}</span>
               </div>
             </div>
             <button

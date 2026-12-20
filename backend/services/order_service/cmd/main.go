@@ -91,8 +91,12 @@ func main() {
 	go outboxProcessor.Start(ctx)
 
 	// PaymentTimeoutChecker: auto-cancel orders ที่อยู่ใน AWAITING_PAYMENT นานเกิน 30 นาที
-	paymentChecker := woker.NewPaymentTimeoutChecker(cmdRepo, paymentRepo, 30*time.Minute)
+	paymentChecker := woker.NewPaymentTimeoutChecker(cmdRepo, paymentRepo, paymentGateway, 30*time.Minute)
 	go paymentChecker.Start(ctx)
+
+	// RefundWorker: สั่งคืนเงินทุก payment ที่จดไว้เป็น REFUND_PENDING และลองซ้ำจนสำเร็จ
+	refundWorker := woker.NewRefundWorker(paymentRepo, paymentGateway, 1*time.Minute)
+	go refundWorker.Start(ctx)
 
 	// ReservationTimeoutChecker: ยกเลิก orders ที่ค้าง PENDING (ไม่ได้ผลจอง stock) นานเกิน 15 นาที
 	// WHY 15 นาที? ต้องนานกว่าเส้นทางปกติที่ช้าที่สุดมาก ๆ จะได้ไม่ไปยกเลิก order ที่ยังกำลังจะสำเร็จ:

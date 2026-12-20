@@ -29,6 +29,18 @@ export function setAccessToken(token: string | null): void {
 }
 
 /**
+ * What: error จาก backend ที่ยังเก็บ HTTP status ไว้
+ * Why:  บางหน้าต้องแยกว่า "ถูกปฏิเสธเพราะสถานะไม่ตรง" (409) กับ "ระบบพัง" — message อย่างเดียวแยกไม่ได้
+ *       ยังเป็น Error เหมือนเดิม → โค้ดที่เช็ค instanceof Error ใช้ต่อได้
+ */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/**
  * What: ฟังก์ชันกลางสำหรับส่ง HTTP request ทุกชนิดในแอปนี้
  * Why:  รวม inject JWT, handle 401+retry, error parsing ไว้ที่เดียว
  * How:  ลำดับขั้นตอน:
@@ -70,7 +82,7 @@ async function request<T>(
     const body = await res.json().catch(() => ({}));
     const backendError = body.error || body.message || body.details;
   
-    throw new Error(backendError ?? `Request failed: ${res.status}`);
+    throw new ApiError(backendError ?? `Request failed: ${res.status}`, res.status);
   }
 
   if (res.status === 204) return {} as T;

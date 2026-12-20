@@ -3,12 +3,22 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { orderService } from "@/lib/services";
+import { ApiError } from "@/lib/api";
 import { shopOrderStatus } from "@/lib/order-status";
 import { useAuth } from "@/context/auth-context";
-import type { Order } from "@/lib/types";
+import type { Order, OrderStatus } from "@/lib/types";
 import { formatBaht } from "@/lib/utils";
 import Image from "next/image";
 import Link from "next/link";
+
+// สถานะที่ยังเปลี่ยนเองได้โดยลูกค้าไม่ต้องทำอะไรในหน้านี้ (ผลจอง stock / webhook การจ่ายเงิน / หมดเวลา)
+const PENDING_STATUSES: OrderStatus[] = ["PENDING", "CONFIRMED", "AWAITING_PAYMENT"];
+const POLL_INTERVAL_MS = 4000;
+const MAX_POLL_ERRORS = 3;
+
+// ข้อความที่ order_service ตอบ (409) เมื่อ Stripe ได้รับเงินแล้วแต่ webhook ยังมาไม่ถึง
+// ไม่มี error code ให้เช็ค → ถ้า backend เปลี่ยนข้อความ จะตกไปใช้ข้อความกลางด้านล่างแทน
+const PAYMENT_RECEIVED_MESSAGE = "already been received";
 
 export default function OrderDetailPage() {
   const { id } = useParams();
@@ -23,6 +33,8 @@ export default function OrderDetailPage() {
   const [repayQr, setRepayQr] = useState<string | null>(null);
   const [repayLoading, setRepayLoading] = useState(false);
   const [repayError, setRepayError] = useState<string | null>(null);
+  const [paymentReceived, setPaymentReceived] = useState(false);
+  const [pollFailed, setPollFailed] = useState(false);
 
   useEffect(() => {
     if (id) {
@@ -32,6 +44,39 @@ export default function OrderDetailPage() {
         .finally(() => setLoading(false));
     }
   }, [id]);
+
+  // ถามสถานะซ้ำจนกว่า order จะถึงสถานะสุดท้าย
+  // WHY? — จ่ายบัตรเสร็จแล้วเข้าหน้านี้ทันที แต่ order จะเป็น PAID เมื่อ webhook มาถึง ซึ่งอาจช้ากว่า
+  //   โหลดครั้งเดียว = ลูกค้าเห็น "รอชำระเงิน" ค้างอยู่ทั้งที่จ่ายไปแล้ว
+  const orderId = order?.id;
+  const orderStatus = order?.status;
+  useEffect(() => {
+    if (!orderId || !orderStatus || !PENDING_STATUSES.includes(orderStatus)) return;
+
+    let active = true; // สถานะเปลี่ยนหรือออกจากหน้าแล้ว → ทิ้งคำตอบที่ยังค้างอยู่ ไม่ให้เขียนทับของใหม่
+    let errors = 0;
+    const intervalId = setInterval(async () => {
+      if (document.hidden) return; // ไม่มีใครดูอยู่ → รอจนกลับมาที่แท็บ
+      try {
+        const fresh = await orderService.get(orderId);
+        if (!active) return;
+        errors = 0;
+        if (fresh.status !== orderStatus) setOrder(fresh);
+      } catch {
+        if (!active) return;
+        errors++;
+        if (errors >= MAX_POLL_ERRORS) {
+          clearInterval(intervalId);
+          setPollFailed(true);
+        }
+      }
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      active = false;
+      clearInterval(intervalId);
+    };
+  }, [orderId, orderStatus]);
 
   const handleCancel = async () => {
     if (!order || !cancelReason.trim()) return;
@@ -65,8 +110,15 @@ export default function OrderDetailPage() {
         // order อาจเพิ่งเปลี่ยน CONFIRMED → AWAITING_PAYMENT หลัง generate QR
         setOrder((prev) => prev && prev.status === "CONFIRMED" ? { ...prev, status: "AWAITING_PAYMENT" } : prev);
       } else setRepayError("ไม่ได้รับ QR Code กรุณาลองใหม่");
-    } catch {
-      setRepayError("ไม่สามารถโหลด QR Code ได้ กรุณาลองใหม่");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.message.includes(PAYMENT_RECEIVED_MESSAGE)) {
+        setPaymentReceived(true);
+      } else {
+        setRepayError("ไม่สามารถโหลด QR Code ได้ กรุณาลองใหม่");
+      }
+      // ถูกปฏิเสธอาจเพราะสถานะในหน้านี้เก่าแล้ว (เพิ่งจ่าย/ถูกยกเลิก) → โหลดใหม่ ไม่ต้องรอรอบถัดไป
+      // โหลดไม่ได้ก็ไม่เป็นไร ข้อความด้านบนยังอยู่ และรอบถัดไปจะลองอีก
+      orderService.get(order.id).then(setOrder).catch(() => {});
     } finally {
       setRepayLoading(false);
     }
@@ -122,6 +174,12 @@ export default function OrderDetailPage() {
             {cancelMsg.ok ? "check_circle" : "error"}
           </span>
           {cancelMsg.text}
+        </div>
+      )}
+
+      {pollFailed && PENDING_STATUSES.includes(order.status) && (
+        <div className="mb-6 rounded-xl px-5 py-3.5 text-sm font-medium bg-amber-50 text-amber-700">
+          อัปเดตสถานะอัตโนมัติไม่ได้ชั่วคราว กรุณารีเฟรชหน้านี้เพื่อดูสถานะล่าสุด
         </div>
       )}
 
@@ -194,8 +252,14 @@ export default function OrderDetailPage() {
                 <span className="material-symbols-outlined text-primary text-[18px]" style={{ fontVariationSettings: "'FILL' 1" }}>qr_code_2</span>
                 <h3 className="font-bold text-on-surface text-sm">ชำระเงิน</h3>
               </div>
-              <p className="text-xs text-on-surface-variant mb-4">คำสั่งซื้อนี้รอการชำระเงิน</p>
-              {repayQr ? (
+              <p className="text-xs text-on-surface-variant mb-4">
+                {paymentReceived ? "ได้รับการชำระเงินแล้ว กำลังยืนยัน" : "คำสั่งซื้อนี้รอการชำระเงิน"}
+              </p>
+              {paymentReceived ? (
+                <p className="rounded-xl bg-emerald-50 px-4 py-3 text-xs leading-relaxed text-emerald-700">
+                  ไม่ต้องชำระซ้ำ หน้านี้จะอัปเดตเองเมื่อยืนยันเสร็จ
+                </p>
+              ) : repayQr ? (
                 <div className="flex flex-col items-center gap-3">
                   <div className="bg-white p-3 rounded-xl border border-outline-variant/20">
                     <Image src={repayQr} alt="PromptPay QR Code" width={200} height={200} />

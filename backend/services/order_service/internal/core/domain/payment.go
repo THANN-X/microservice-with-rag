@@ -15,10 +15,13 @@ import (
 type PaymentStatus string
 
 const (
-	PaymentStatusPending  PaymentStatus = "PENDING"  // สร้าง record แล้ว แต่ยังไม่ได้ส่งไป gateway
-	PaymentStatusSuccess  PaymentStatus = "SUCCESS"  // gateway ยืนยันว่าจ่ายสำเร็จ
-	PaymentStatusFailed   PaymentStatus = "FAILED"   // gateway ปฏิเสธ หรือ timeout
-	PaymentStatusRefunded PaymentStatus = "REFUNDED" // คืนเงินสำเร็จแล้ว
+	PaymentStatusPending PaymentStatus = "PENDING" // สร้าง record แล้ว แต่ยังไม่ได้ส่งไป gateway
+	PaymentStatusSuccess PaymentStatus = "SUCCESS" // gateway ยืนยันว่าจ่ายสำเร็จ
+	PaymentStatusFailed  PaymentStatus = "FAILED"  // gateway ปฏิเสธ หรือ timeout
+	// REFUND_PENDING — ต้องคืนเงิน แต่ยังไม่ได้สั่ง gateway → RefundWorker หยิบไปทำจนสำเร็จ
+	PaymentStatusRefundPending PaymentStatus = "REFUND_PENDING"
+	// REFUNDED — gateway รับคำสั่งคืนเงินแล้ว (เงินถึงลูกค้าช้ากว่านี้ได้หลายวัน)
+	PaymentStatusRefunded PaymentStatus = "REFUNDED"
 )
 
 type Payment struct {
@@ -68,6 +71,26 @@ func (p *Payment) MarkFailed(reason string) {
 	p.Status = PaymentStatusFailed
 	p.FailedReason = reason
 	p.UpdatedAt = time.Now()
+}
+
+// MarkRefundPending จดว่าต้องคืนเงินก้อนนี้ (ยังไม่ได้สั่ง gateway)
+//
+// WHY ไม่สั่งคืนเงินแล้วค่อยจดทีเดียวเป็น REFUNDED?
+//   - DB rollback ดึงเงินที่ gateway คืนไปแล้วกลับมาไม่ได้: ถ้าสั่งคืนใน TX แล้วดับก่อน commit
+//     → ลูกค้าได้เงินคืน แต่ order ยังเป็น PAID → อาจส่งของฟรี
+//   - จดก่อน (commit พร้อม order) แล้วให้ worker สั่งคืน → ดับตรงไหนก็กลับมาทำต่อได้
+func (p *Payment) MarkRefundPending() {
+	p.Status = PaymentStatusRefundPending
+	p.UpdatedAt = time.Now()
+}
+
+// Settled บอกว่าเงินของ payment นี้เข้ามาแล้วและมีคนจัดการแล้ว ห้ามเขียนทับด้วย charge ใหม่
+func (p *Payment) Settled() bool {
+	switch p.Status {
+	case PaymentStatusSuccess, PaymentStatusRefundPending, PaymentStatusRefunded:
+		return true
+	}
+	return false
 }
 
 func (p *Payment) MarkRefunded() {

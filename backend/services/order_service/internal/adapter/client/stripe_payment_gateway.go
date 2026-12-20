@@ -29,6 +29,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/stripe/stripe-go/v82"
@@ -64,6 +65,12 @@ func NewStripeGateway(secretKey, webhookSecret string) gateway.PaymentGateway {
 	}
 }
 
+// toSatang แปลงบาทเป็นสตางค์ (หน่วยที่ Stripe รับ)
+// WHY ต้องปัดเศษ? float เก็บ 19.99 ไม่ตรงเป๊ะ: 19.99*100 = 1998.9999… → int64() ตัดทิ้งเหลือ 1998
+func toSatang(baht float64) int64 {
+	return int64(math.Round(baht * 100))
+}
+
 // Charge สร้าง Stripe PaymentIntent
 //
 // Credit Card (req.Method != "PROMPTPAY"):
@@ -77,7 +84,7 @@ func NewStripeGateway(secretKey, webhookSecret string) gateway.PaymentGateway {
 //	สร้าง PaymentIntent with payment_method_types:["promptpay"], ไม่ confirm
 //	return PENDING + ClientSecret → frontend ใช้ stripe.confirmPromptPayPayment(clientSecret) → QR
 func (g *StripeGateway) Charge(ctx context.Context, req *gateway.ChargeRequest) (*gateway.ChargeResponse, error) {
-	amountSatang := int64(req.Amount * 100)
+	amountSatang := toSatang(req.Amount)
 
 	if req.Method == "PROMPTPAY" {
 		return g.chargePromptPay(amountSatang, req)
@@ -250,21 +257,83 @@ func (g *StripeGateway) VerifyWebhook(signature string, payload []byte) (*gatewa
 //
 // chargeID — PaymentIntent ID (pi_xxxx) ที่ได้จาก Charge()
 // amount   — จำนวนที่ refund (บาท); ถ้า 0 → full refund
+//
+// WHY ไม่ตั้ง idempotency key คงที่ต่อ charge?
+//   - Stripe จำคำตอบแรกของ key ไว้ (รวม error 500) อย่างน้อย 24 ชม. → สั่งซ้ำด้วย key เดิมได้ error เดิม
+//     worker ลองใหม่กี่รอบก็ไม่สำเร็จ
+//   - คืนเต็มจำนวนซ้ำไม่ทำให้เงินออกสองรอบอยู่แล้ว: Stripe ตอบ charge_already_refunded
+//   - network retry ภายใน request เดียวกัน stripe-go ใส่ key สุ่มให้เอง
 func (g *StripeGateway) Refund(ctx context.Context, chargeID string, amount float64) error {
 	params := &stripe.RefundParams{
 		// PaymentIntent แทน Charge เพราะเราสร้าง PaymentIntent (ไม่ใช่ legacy Charge object)
 		PaymentIntent: stripe.String(chargeID),
 	}
+	params.Context = ctx
 	if amount > 0 {
-		params.Amount = stripe.Int64(int64(amount * 100))
+		params.Amount = stripe.Int64(toSatang(amount))
 	}
 
-	_, err := striprefund.New(params)
+	refund, err := striprefund.New(params)
 	if err != nil {
 		if stripeErr, ok := err.(*stripe.Error); ok {
+			// WHY ถือว่า charge_already_refunded สำเร็จ?
+			//   - refund แล้วแต่ DB update ล้ม → webhook/caller retry มาสั่ง refund ซ้ำ
+			//   - ถ้าคืน error ทุกครั้ง → retry วนไม่จบ ทั้งที่เงินคืนลูกค้าไปแล้ว
+			if stripeErr.Code == stripe.ErrorCodeChargeAlreadyRefunded {
+				return nil
+			}
 			return fmt.Errorf("stripe refund failed [%s]: %s", stripeErr.Code, stripeErr.Msg)
 		}
 		return fmt.Errorf("stripe refund failed: %w", err)
+	}
+	// pending / requires_action = Stripe รับคำสั่งแล้ว กำลังดำเนินการ → ถือว่าสั่งสำเร็จ
+	if refund.Status == stripe.RefundStatusFailed || refund.Status == stripe.RefundStatusCanceled {
+		return fmt.Errorf("stripe refund %s is %s (%s)", refund.ID, refund.Status, refund.FailureReason)
+	}
+	return nil
+}
+
+// GetChargeStatus ดึง PaymentIntent จาก Stripe แล้วแปลง status เป็นค่ากลางของ port
+func (g *StripeGateway) GetChargeStatus(ctx context.Context, chargeID string) (gateway.ChargeStatus, error) {
+	params := &stripe.PaymentIntentParams{}
+	params.Context = ctx
+	pi, err := paymentintent.Get(chargeID, params)
+	if err != nil {
+		if stripeErr, ok := err.(*stripe.Error); ok {
+			return "", fmt.Errorf("stripe get payment intent failed [%s]: %s", stripeErr.Code, stripeErr.Msg)
+		}
+		return "", fmt.Errorf("stripe get payment intent failed: %w", err)
+	}
+
+	switch pi.Status {
+	case stripe.PaymentIntentStatusSucceeded:
+		return gateway.ChargeStatusSucceeded, nil
+	case stripe.PaymentIntentStatusProcessing:
+		return gateway.ChargeStatusProcessing, nil
+	case stripe.PaymentIntentStatusCanceled:
+		return gateway.ChargeStatusCanceled, nil
+	default:
+		// requires_payment_method / requires_confirmation / requires_action / requires_capture
+		// = ยังไม่ได้เงิน แต่ client_secret ยังใช้จ่ายต่อได้ → ต้อง cancel ก่อนยกเลิก order
+		return gateway.ChargeStatusOpen, nil
+	}
+}
+
+// CancelCharge ยกเลิก PaymentIntent → client_secret เดิมจะ confirm ไม่ได้อีก
+//
+// WHY ไม่กลืน error payment_intent_unexpected_state?
+//   - Stripe คืน error นี้ทั้งกรณี "cancel ไปแล้ว" และ "เพิ่งจ่ายสำเร็จ" แยกจาก code ไม่ได้
+//   - คืน error ให้ caller ข้าม order นี้ไปก่อน รอบหน้า GetChargeStatus จะบอกความจริงเอง
+func (g *StripeGateway) CancelCharge(ctx context.Context, chargeID string) error {
+	params := &stripe.PaymentIntentCancelParams{
+		CancellationReason: stripe.String(string(stripe.PaymentIntentCancellationReasonAbandoned)),
+	}
+	params.Context = ctx
+	if _, err := paymentintent.Cancel(chargeID, params); err != nil {
+		if stripeErr, ok := err.(*stripe.Error); ok {
+			return fmt.Errorf("stripe cancel payment intent failed [%s]: %s", stripeErr.Code, stripeErr.Msg)
+		}
+		return fmt.Errorf("stripe cancel payment intent failed: %w", err)
 	}
 	return nil
 }

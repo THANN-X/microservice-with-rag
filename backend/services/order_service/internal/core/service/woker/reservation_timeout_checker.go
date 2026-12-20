@@ -70,8 +70,9 @@ func (c *ReservationTimeoutChecker) checkStale(ctx context.Context) {
 
 func (c *ReservationTimeoutChecker) expireOrder(ctx context.Context, orderID string) error {
 	return c.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
-		// โหลดใหม่ใน TX — ระหว่าง query ข้างนอกกับตอนนี้ order อาจถูก confirm หรือลูกค้ายกเลิกไปแล้ว
-		order, err := c.cmdRepo.GetOrderByID(txCtx, orderID)
+		// โหลดใหม่ใน TX + lock แถว — ระหว่าง query ข้างนอกกับตอนนี้ order อาจถูก confirm หรือลูกค้ายกเลิกไปแล้ว
+		// และระหว่างที่เราถือ lock, HandleStockResult ที่จะ confirm order นี้ต้องรอจนเรา commit
+		order, err := c.cmdRepo.GetOrderByIDForUpdate(txCtx, orderID)
 		if err != nil {
 			return err
 		}
@@ -83,8 +84,8 @@ func (c *ReservationTimeoutChecker) expireOrder(ctx context.Context, orderID str
 			return err
 		}
 
-		// compare-and-set: ถ้า HandleStockResult confirm order ไปแล้วหลังเราโหลด → ไม่เขียนทับ
-		// (เขียนทับ CONFIRMED จะทำให้ stock ที่จองไว้จริงค้าง ไม่มีใครคืน)
+		// compare-and-set: เขียนเฉพาะถ้ายังเป็น PENDING (เขียนทับ CONFIRMED = stock ที่จองไว้จริงค้าง ไม่มีใครคืน)
+		// NOTE: มี lock แล้วจึงไม่ควรแพ้ แต่เก็บไว้เป็นชั้นกันที่สอง เผื่อมี path ใหม่เขียน status โดยไม่ lock
 		updated, err := c.cmdRepo.UpdateOrderStatusIf(txCtx, order.ID, domain.OrderStatusPending, order.Status)
 		if err != nil {
 			return err

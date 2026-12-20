@@ -59,6 +59,32 @@ func (r *paymentRepository) FindByGatewayChargeID(ctx context.Context, chargeID 
 	return e.ToPaymentDomain(), nil
 }
 
+func (r *paymentRepository) FindRefundPending(ctx context.Context) ([]*domain.Payment, error) {
+	var entities []entity.PaymentEntity
+	err := r.GetDB(ctx).
+		Where("status = ?", string(domain.PaymentStatusRefundPending)).
+		Order("updated_at ASC").
+		Find(&entities).Error
+	if err != nil {
+		return nil, err
+	}
+	payments := make([]*domain.Payment, len(entities))
+	for i := range entities {
+		payments[i] = entities[i].ToPaymentDomain()
+	}
+	return payments, nil
+}
+
+func (r *paymentRepository) MarkRefundedIfPending(ctx context.Context, paymentID string) (bool, error) {
+	result := r.GetDB(ctx).Model(&entity.PaymentEntity{}).
+		Where("id = ? AND status = ?", paymentID, string(domain.PaymentStatusRefundPending)).
+		Update("status", string(domain.PaymentStatusRefunded))
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (r *paymentRepository) UpdateStatus(ctx context.Context, payment *domain.Payment) error {
 	// WHY ใช้ map[string]interface{} แทน .Save(entity)?
 	//   - .Save() จะ UPDATE ทุก field → อาจเขียนทับค่าที่ goroutine อื่น update ไปพร้อมกัน (race condition)

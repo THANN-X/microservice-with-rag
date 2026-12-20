@@ -233,3 +233,151 @@ func TestStripeCharge_MetadataContainsOrderID(t *testing.T) {
 	}
 	t.Logf("Metadata verified: order_id=%s, customer_id=%s", pi.Metadata["order_id"], pi.Metadata["customer_id"])
 }
+
+// ─── GetChargeStatus / CancelCharge (ใช้โดย PaymentTimeoutChecker และ repay) ─────
+
+// newCardIntent สร้าง PaymentIntent บัตรผ่าน gateway (สถานะเริ่มต้น requires_payment_method)
+func newCardIntent(t *testing.T, gw gateway.PaymentGateway, orderID string) string {
+	t.Helper()
+	res, err := gw.Charge(context.Background(), &gateway.ChargeRequest{
+		OrderID: orderID, CustomerID: 1, Amount: 150.00, Currency: "THB", Method: "CREDIT_CARD",
+	})
+	if err != nil {
+		t.Fatalf("Charge() error = %v", err)
+	}
+	return res.ChargeID
+}
+
+// payWithVisa จำลองลูกค้ากดจ่ายด้วย client_secret ที่ถืออยู่ (เหมือน confirmCardPayment ฝั่ง frontend)
+func payWithVisa(piID string) (*stripe.PaymentIntent, error) {
+	return paymentintent.Confirm(piID, &stripe.PaymentIntentConfirmParams{
+		PaymentMethod: stripe.String("pm_card_visa"),
+		ReturnURL:     stripe.String("https://example.com/return"),
+	})
+}
+
+func assertChargeStatus(t *testing.T, gw gateway.PaymentGateway, piID string, want gateway.ChargeStatus) {
+	t.Helper()
+	got, err := gw.GetChargeStatus(context.Background(), piID)
+	if err != nil {
+		t.Fatalf("GetChargeStatus(%s) error = %v", piID, err)
+	}
+	if got != want {
+		t.Fatalf("GetChargeStatus(%s) = %s, want %s", piID, got, want)
+	}
+	t.Logf("%s → %s", piID, got)
+}
+
+// PaymentIntent ที่ยังไม่มีใครจ่าย = OPEN → timeout checker จะ cancel
+func TestStripeGetChargeStatus_UnpaidIsOpen(t *testing.T) {
+	gw := getTestGateway(t)
+	pi := newCardIntent(t, gw, "order-test-status-open")
+	assertChargeStatus(t, gw, pi, gateway.ChargeStatusOpen)
+}
+
+// ลูกค้าจ่ายสำเร็จ (webhook จะมาหรือไม่ก็ตาม) = SUCCEEDED → timeout checker ต้อง reconcile ไม่ใช่ cancel
+func TestStripeGetChargeStatus_PaidIsSucceeded(t *testing.T) {
+	initTestStripeKey(t)
+	gw := getTestGateway(t)
+	pi := newCardIntent(t, gw, "order-test-status-paid")
+	if _, err := payWithVisa(pi); err != nil {
+		t.Fatalf("confirm error = %v", err)
+	}
+	assertChargeStatus(t, gw, pi, gateway.ChargeStatusSucceeded)
+}
+
+// หัวใจของการแก้ race: หลัง CancelCharge ลูกค้าที่ถือ client_secret เดิมต้องจ่ายไม่ได้แล้ว
+func TestStripeCancelCharge_OldClientSecretCannotPay(t *testing.T) {
+	initTestStripeKey(t)
+	gw := getTestGateway(t)
+	pi := newCardIntent(t, gw, "order-test-cancel")
+
+	if err := gw.CancelCharge(context.Background(), pi); err != nil {
+		t.Fatalf("CancelCharge() error = %v", err)
+	}
+	assertChargeStatus(t, gw, pi, gateway.ChargeStatusCanceled)
+
+	_, err := payWithVisa(pi)
+	if err == nil {
+		t.Fatal("confirm after cancel succeeded — customer could still pay a cancelled order")
+	}
+	if se, ok := err.(*stripe.Error); ok {
+		t.Logf("confirm after cancel rejected: code=%s", se.Code)
+	}
+	assertChargeStatus(t, gw, pi, gateway.ChargeStatusCanceled)
+}
+
+// cancel ซ้ำ → Stripe ปฏิเสธ (checker ข้าม cancel เมื่อเห็น CANCELED อยู่แล้ว จึงไม่เจอกรณีนี้ตามปกติ)
+func TestStripeCancelCharge_TwiceReturnsError(t *testing.T) {
+	gw := getTestGateway(t)
+	pi := newCardIntent(t, gw, "order-test-cancel-twice")
+	if err := gw.CancelCharge(context.Background(), pi); err != nil {
+		t.Fatalf("first CancelCharge() error = %v", err)
+	}
+	err := gw.CancelCharge(context.Background(), pi)
+	if err == nil {
+		t.Fatal("second CancelCharge() = nil, want error")
+	}
+	t.Logf("second cancel: %v", err)
+}
+
+// ลูกค้าจ่ายสำเร็จพอดีก่อน checker สั่ง cancel → Stripe ต้องปฏิเสธ cancel และเงินยังอยู่ (SUCCEEDED)
+// checker อาศัยพฤติกรรมนี้: cancel ล้ม → ไม่ยกเลิก order → รอบหน้า reconcile
+func TestStripeCancelCharge_PaidIntentIsRefused(t *testing.T) {
+	initTestStripeKey(t)
+	gw := getTestGateway(t)
+	pi := newCardIntent(t, gw, "order-test-cancel-paid")
+	if _, err := payWithVisa(pi); err != nil {
+		t.Fatalf("confirm error = %v", err)
+	}
+
+	err := gw.CancelCharge(context.Background(), pi)
+	if err == nil {
+		t.Fatal("CancelCharge() on a paid intent = nil, want error")
+	}
+	t.Logf("cancel paid intent: %v", err)
+	assertChargeStatus(t, gw, pi, gateway.ChargeStatusSucceeded)
+}
+
+// PromptPay ที่ออก QR แล้ว (requires_action) = OPEN และ cancel ได้ → QR เดิมใช้ไม่ได้
+func TestStripeCancelCharge_PromptPayQR(t *testing.T) {
+	gw := getTestGateway(t)
+	res, err := gw.Charge(context.Background(), &gateway.ChargeRequest{
+		OrderID: "order-test-cancel-promptpay", CustomerID: 1, Amount: 150.00, Currency: "THB", Method: "PROMPTPAY",
+	})
+	if err != nil {
+		t.Fatalf("Charge() error = %v", err)
+	}
+	assertChargeStatus(t, gw, res.ChargeID, gateway.ChargeStatusOpen)
+	if err := gw.CancelCharge(context.Background(), res.ChargeID); err != nil {
+		t.Fatalf("CancelCharge() error = %v", err)
+	}
+	assertChargeStatus(t, gw, res.ChargeID, gateway.ChargeStatusCanceled)
+}
+
+// refund ซ้ำ (webhook retry หลัง refund สำเร็จแต่ DB ล้ม) ต้องได้ nil ไม่ใช่ error วนไม่จบ
+func TestStripeRefund_AlreadyRefundedIsSuccess(t *testing.T) {
+	initTestStripeKey(t)
+	gw := getTestGateway(t)
+	pi := newCardIntent(t, gw, "order-test-refund-twice")
+	if _, err := payWithVisa(pi); err != nil {
+		t.Fatalf("confirm error = %v", err)
+	}
+	if err := gw.Refund(context.Background(), pi, 0); err != nil {
+		t.Fatalf("first Refund() error = %v", err)
+	}
+	if err := gw.Refund(context.Background(), pi, 0); err != nil {
+		t.Fatalf("second Refund() error = %v, want nil (charge_already_refunded)", err)
+	}
+	t.Logf("%s refunded; second refund treated as success", pi)
+}
+
+// PaymentIntent ที่ไม่มีอยู่ → error (checker จะไม่แตะ order แล้วลองใหม่รอบหน้า)
+func TestStripeGetChargeStatus_UnknownIntentReturnsError(t *testing.T) {
+	gw := getTestGateway(t)
+	_, err := gw.GetChargeStatus(context.Background(), "pi_does_not_exist_123")
+	if err == nil {
+		t.Fatal("GetChargeStatus(unknown) = nil error, want error")
+	}
+	t.Logf("unknown intent: %v", err)
+}

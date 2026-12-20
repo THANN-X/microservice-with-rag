@@ -1,7 +1,7 @@
 // WHAT: PaymentRepository interface — กำหนด contract สำหรับ persistence ของ Payment entity
 //
 // WHY ต้องมี FindByOrderID และ FindByGatewayChargeID แยกกัน?
-//   - FindByOrderID    — ใช้ใน ProcessPayment (idempotency check) และ refundIfPaid (cancel flow)
+//   - FindByOrderID    — ใช้ใน ProcessPayment (idempotency check) และ requestRefundIfPaid (cancel flow)
 //   - FindByGatewayChargeID — ใช้ใน HandlePaymentWebhook เพราะ gateway ส่ง chargeID มา ไม่ใช่ orderID
 //     (เราไม่มีทางรู้ว่า chargeID XXX เป็นของ order ไหน โดยไม่ query ผ่าน chargeID)
 package port
@@ -24,4 +24,11 @@ type PaymentRepository interface {
 
 	// UpdateStatus อัปเดตเฉพาะ fields ที่เปลี่ยนตาม status (status, charge_id, paid_at, failed_reason)
 	UpdateStatus(ctx context.Context, payment *domain.Payment) error
+
+	// FindRefundPending คืน payment ที่รอคืนเงิน เรียงจากรอนานสุด (ใช้โดย RefundWorker)
+	FindRefundPending(ctx context.Context) ([]*domain.Payment, error)
+
+	// MarkRefundedIfPending ทำ compare-and-set REFUND_PENDING → REFUNDED
+	// คืน false ถ้าไม่ได้อยู่ใน REFUND_PENDING แล้ว (worker อีก instance ทำไปก่อน)
+	MarkRefundedIfPending(ctx context.Context, paymentID string) (bool, error)
 }
