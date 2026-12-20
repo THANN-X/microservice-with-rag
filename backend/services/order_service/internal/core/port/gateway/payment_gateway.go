@@ -67,5 +67,36 @@ type PaymentGateway interface {
 	//   (nil, err)   — verify ไม่ผ่าน (signature ผิด/หาย) → caller ตอบ 4xx
 	VerifyWebhook(signature string, payload []byte) (*WebhookEvent, error)
 
+	// Refund สั่งคืนเงิน (amount 0 = คืนเต็มจำนวนที่ตัดจริง)
+	//
+	// contract: สั่งคืนเต็มจำนวนซ้ำต้องปลอดภัย — คืนไปแล้วให้ตอบ nil ไม่ใช่ error
+	// WHY? RefundWorker สั่งซ้ำได้ถ้าดับหลัง gateway คืนเงินแต่ก่อนจดลง DB
 	Refund(ctx context.Context, chargeID string, amount float64) error
+
+	// GetChargeStatus ถามสถานะล่าสุดของ charge (Stripe: PaymentIntent) จาก gateway โดยตรง
+	// WHY ต้องถาม gateway ทั้งที่มี webhook?
+	//   - webhook อาจมาช้า หาย หรือถูก reject (เช่น STRIPE_WEBHOOK_SECRET ผิด, endpoint ล่ม)
+	//   - ก่อนตัดสินใจ cancel order ที่ค้างจ่าย ต้องรู้ "ความจริง" ที่ gateway ไม่ใช่เดาจาก DB
+	GetChargeStatus(ctx context.Context, chargeID string) (ChargeStatus, error)
+
+	// CancelCharge ยกเลิก charge ที่ยังไม่สำเร็จ เพื่อให้ client_secret เดิมจ่ายต่อไม่ได้อีก
+	// คืน error ถ้า gateway ไม่ยอม (เช่น ลูกค้าเพิ่งจ่ายสำเร็จระหว่างนั้น) → caller ต้องไม่ cancel order
+	CancelCharge(ctx context.Context, chargeID string) error
 }
+
+// ChargeStatus สถานะของ charge ที่ gateway เห็น — แปลงจากค่าเฉพาะของแต่ละ gateway
+// WHY ไม่ส่ง string ของ Stripe ตรงๆ?
+//   - core ไม่ควรรู้จัก "requires_payment_method" ฯลฯ ของ Stripe (Clean Architecture)
+//   - caller สนแค่ 4 กรณีนี้ในการตัดสินใจ cancel / reconcile
+type ChargeStatus string
+
+const (
+	// ChargeStatusSucceeded — เงินเข้าแล้ว ห้าม cancel order เด็ดขาด
+	ChargeStatusSucceeded ChargeStatus = "SUCCEEDED"
+	// ChargeStatusProcessing — gateway กำลังประมวลผล ยังไม่รู้ผล → รอรอบหน้า
+	ChargeStatusProcessing ChargeStatus = "PROCESSING"
+	// ChargeStatusCanceled — ถูกยกเลิกที่ gateway แล้ว จ่ายต่อไม่ได้
+	ChargeStatusCanceled ChargeStatus = "CANCELED"
+	// ChargeStatusOpen — ยังไม่ได้เงิน แต่ลูกค้ายังจ่ายต่อได้ (Stripe: requires_*)
+	ChargeStatusOpen ChargeStatus = "OPEN"
+)

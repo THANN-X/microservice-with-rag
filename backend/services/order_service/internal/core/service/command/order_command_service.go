@@ -123,7 +123,7 @@ func (s *orderCommandService) PlaceOrder(ctx context.Context, customerID uint, r
 //   - ไม่มี OrderCancelledEvent → product_service ไม่รู้ว่าต้อง release stock
 func (s *orderCommandService) CancelOrder(ctx context.Context, orderID string, customerID uint, reason string) error {
 	return s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
-		order, err := s.cmdRepo.GetOrderByID(txCtx, orderID)
+		order, err := s.cmdRepo.GetOrderByIDForUpdate(txCtx, orderID)
 		if err != nil {
 			if errors.Is(err, domain.ErrOrderNotFound) {
 				return errs.NewNotFoundError(fmt.Sprintf("order %s not found", orderID))
@@ -140,8 +140,8 @@ func (s *orderCommandService) CancelOrder(ctx context.Context, orderID string, c
 			return errs.NewForbiddenError("you do not have permission to cancel this order")
 		}
 
-		// Refund ถ้า order ถูกจ่ายเงินไปแล้ว
-		if err := s.refundIfPaid(txCtx, order); err != nil {
+		// จ่ายเงินไปแล้ว → จดว่าต้องคืนเงินใน TX เดียวกับการยกเลิก (RefundWorker เป็นคนสั่งคืนจริง)
+		if err := s.requestRefundIfPaid(txCtx, order); err != nil {
 			return err
 		}
 
@@ -179,7 +179,7 @@ func (s *orderCommandService) CancelOrder(ctx context.Context, orderID string, c
 //   - Permission model ชัดเจน: AdminGuard middleware block non-admin ก่อนถึง handler นี้
 func (s *orderCommandService) AdminCancelOrder(ctx context.Context, orderID string, reason string) error {
 	return s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
-		order, err := s.cmdRepo.GetOrderByID(txCtx, orderID)
+		order, err := s.cmdRepo.GetOrderByIDForUpdate(txCtx, orderID)
 		if err != nil {
 			if errors.Is(err, domain.ErrOrderNotFound) {
 				return errs.NewNotFoundError(fmt.Sprintf("order %s not found", orderID))
@@ -188,8 +188,8 @@ func (s *orderCommandService) AdminCancelOrder(ctx context.Context, orderID stri
 			return errs.NewUnexpectedError()
 		}
 
-		// Refund ถ้า order ถูกจ่ายเงินไปแล้ว
-		if err := s.refundIfPaid(txCtx, order); err != nil {
+		// จ่ายเงินไปแล้ว → จดว่าต้องคืนเงินใน TX เดียวกับการยกเลิก (RefundWorker เป็นคนสั่งคืนจริง)
+		if err := s.requestRefundIfPaid(txCtx, order); err != nil {
 			return err
 		}
 
@@ -252,7 +252,7 @@ func (s *orderCommandService) HandleStockResult(ctx context.Context, req *dto.Ha
 		}
 
 		// Load Order aggregate (รวม Items เพื่อ RequestStockRelease)
-		order, err := s.cmdRepo.GetOrderByID(txCtx, req.OrderID)
+		order, err := s.cmdRepo.GetOrderByIDForUpdate(txCtx, req.OrderID)
 		if err != nil {
 			if errors.Is(err, domain.ErrOrderNotFound) {
 				// Order ไม่มี → อาจถูกลบ (edge case) → log และ skip (idempotent)
@@ -340,146 +340,288 @@ func (s *orderCommandService) saveInboxRecord(ctx context.Context, messageID str
 // ProcessPayment ลูกค้าชำระเงิน (CONFIRMED → PAID หรือ AWAITING_PAYMENT)
 //
 // Flow:
-//  1. Validate order (status=CONFIRMED, ownership)
-//  2. Check existing payment (idempotency)
-//  3. Create payment record (PENDING)
-//  4. Call payment gateway (outside TX เพราะเป็น external call)
-//  5. Update payment + order status ใน TX เดียว
+//  1. TX สั้น: lock order → validate → หา payment เดิม หรือสร้างใหม่ (PENDING)
+//  2. ปิด charge เก่าที่ gateway ถ้ามี (นอก TX)
+//  3. Call payment gateway (นอก TX)
+//  4. TX สั้น: lock order ใหม่ → เช็คว่ายังเป็นรอบของเราอยู่ → update payment + order
+//
+// WHY call gateway นอก TX?
+//   - Stripe HTTP call ใช้เวลา 1-3 วินาที ถ้าอยู่ใน TX จะถือ lock ของ order ค้างไว้ตลอด
+//   - แลกกับว่า order/payment เปลี่ยนได้ระหว่างรอ → ข้อ 4 ต้องโหลดใหม่เสมอ ห้ามใช้ตัวที่โหลดไว้ในข้อ 1
 func (s *orderCommandService) ProcessPayment(ctx context.Context, orderID string, customerID uint, req *dto.ProcessPaymentReq) (*dto.PaymentRes, error) {
-	// 1. Load + validate order
-	order, err := s.cmdRepo.GetOrderByID(ctx, orderID)
+	// 1. Validate + เตรียม payment record
+	payment, err := s.preparePayment(ctx, orderID, customerID, req.PaymentMethod)
 	if err != nil {
-		if errors.Is(err, domain.ErrOrderNotFound) {
-			return nil, errs.NewNotFoundError(fmt.Sprintf("order %s not found", orderID))
-		}
-		logs.Error(err)
-		return nil, errs.NewUnexpectedError()
+		return nil, err
+	}
+	previousChargeID := payment.GatewayChargeID
+
+	// 2. ปิด PaymentIntent ตัวเก่าก่อน เพราะข้อ 4 จะเขียน charge ID ใหม่ทับ
+	if err := s.releasePreviousCharge(ctx, payment); err != nil {
+		return nil, err
 	}
 
-	if order.CustomerID != customerID {
-		return nil, errs.NewForbiddenError("you do not have permission to pay for this order")
-	}
-
-	// อนุญาตทั้ง CONFIRMED (จ่ายครั้งแรก) และ AWAITING_PAYMENT (กดดู QR ซ้ำ / QR เดิมหมดอายุ)
-	if order.Status != domain.OrderStatusConfirmed && order.Status != domain.OrderStatusAwaitingPayment {
-		return nil, errs.NewValidationError("order is not ready for payment")
-	}
-
-	// 2. Idempotency: หา payment เดิมของ order นี้
-	existingPayment, err := s.paymentRepo.FindByOrderID(ctx, orderID)
-	if err != nil && !errors.Is(err, domain.ErrPaymentNotFound) {
-		logs.Error(err)
-		return nil, errs.NewUnexpectedError()
-	}
-
-	// 3. เตรียม payment record
-	//   - มี payment PENDING อยู่แล้ว (order = AWAITING_PAYMENT) → reuse record เดิมแล้ว re-issue QR
-	//     ไม่สร้าง record ใหม่ เพื่อไม่ให้มี payment ซ้ำซ้อนต่อ 1 order (กดปุ่มดู QR ซ้ำได้)
-	//   - ยังไม่เคยจ่าย → สร้าง record ใหม่
-	var payment *domain.Payment
-	if existingPayment != nil {
-		if existingPayment.Status == domain.PaymentStatusSuccess {
-			return nil, errs.NewConflictError("order already paid")
-		}
-		// PENDING/FAILED → repay: ใช้ record เดิม (ขอ QR ใหม่)
-		payment = existingPayment
-		payment.PaymentMethod = req.PaymentMethod
-	} else {
-		payment = domain.NewPayment(orderID, customerID, order.TotalAmount, "THB", "STUB", req.PaymentMethod)
-		if err := s.paymentRepo.Create(ctx, payment); err != nil {
-			logs.Error(err)
-			return nil, errs.NewUnexpectedError()
-		}
-	}
-
-	// 4. Call gateway (NOT in TX — external call)
-	// WHY call gateway OUTSIDE transaction?
-	//   - Stripe/Omise HTTP call ใช้เวลา 1-3 วินาที
-	//   - ถ้าอยู่ใน TX → lock DB row ตลอด → blocking queries อื่น → throughput ลด
-	//   - Pattern: ทำ external call ก่อน, แล้วค่อยเปิด TX สั้นๆ เพื่ออัปเดต DB
+	// 3. Call gateway
 	chargeResult, err := s.paymentGateway.Charge(ctx, &gateway.ChargeRequest{
 		OrderID:    orderID,
 		CustomerID: customerID,
-		Amount:     order.TotalAmount,
-		Currency:   "THB",
+		Amount:     payment.Amount,
+		Currency:   payment.Currency,
 		Token:      req.Token,
 		Method:     req.PaymentMethod,
 	})
 	if err != nil {
-		payment.MarkFailed(err.Error())
-		_ = s.paymentRepo.UpdateStatus(ctx, payment)
 		logs.Error(err)
+		s.recordChargeFailure(ctx, payment, previousChargeID, err.Error())
 		return nil, errs.NewUnexpectedError()
 	}
 
-	// 5. Update payment + order ใน TX
-	// WHY ต้องอัปเดตทั้ง payment และ order ใน TX เดียวกัน?
-	//   - ถ้า payment update แล้ว order ไม่ update (server crash) → inconsistent state
-	//   - TX รับประกัน atomicity: สำเร็จทั้งคู่หรือ rollback ทั้งคู่
+	// 4. บันทึกผล
 	switch chargeResult.Status {
 	case "SUCCESS":
-		payment.MarkSuccess(chargeResult.ChargeID)
-		if err := s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
-			if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
-				return err
+		return s.recordChargeSuccess(ctx, payment, previousChargeID, chargeResult)
+	case "PENDING":
+		return s.recordChargePending(ctx, payment, previousChargeID, chargeResult)
+	default: // FAILED
+		s.recordChargeFailure(ctx, payment, previousChargeID, "charge declined")
+		return nil, errs.NewValidationError("payment was declined")
+	}
+}
+
+// preparePayment ตรวจว่า order พร้อมจ่าย แล้วคืน payment record ที่จะใช้ (ของเดิมหรือสร้างใหม่)
+//
+// WHY lock order ตอนสร้าง payment?
+//   - กดจ่ายสองครั้งพร้อมกัน: ถ้าไม่ lock ทั้งคู่เห็นว่า "ยังไม่มี payment" แล้วสร้างคนละ record
+//     → 1 order มี 2 payment ตอนยกเลิกอาจหยิบตัวที่ไม่ได้จ่าย แล้วไม่คืนเงิน
+func (s *orderCommandService) preparePayment(ctx context.Context, orderID string, customerID uint, method string) (*domain.Payment, error) {
+	var payment *domain.Payment
+	err := s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
+		order, err := s.cmdRepo.GetOrderByIDForUpdate(txCtx, orderID)
+		if err != nil {
+			if errors.Is(err, domain.ErrOrderNotFound) {
+				return errs.NewNotFoundError(fmt.Sprintf("order %s not found", orderID))
 			}
-			if err := order.MarkPaid(); err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+		if order.CustomerID != customerID {
+			return errs.NewForbiddenError("you do not have permission to pay for this order")
+		}
+		// อนุญาตทั้ง CONFIRMED (จ่ายครั้งแรก) และ AWAITING_PAYMENT (กดดู QR ซ้ำ / QR เดิมหมดอายุ)
+		if order.Status != domain.OrderStatusConfirmed && order.Status != domain.OrderStatusAwaitingPayment {
+			return errs.NewValidationError("order is not ready for payment")
+		}
+
+		existing, err := s.paymentRepo.FindByOrderID(txCtx, orderID)
+		if err != nil && !errors.Is(err, domain.ErrPaymentNotFound) {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+		if existing != nil {
+			if existing.Settled() {
+				return errs.NewConflictError("order already paid")
+			}
+			// PENDING/FAILED → ใช้ record เดิม (ขอ QR ใหม่) ให้ 1 order มี payment เดียว
+			payment = existing
+			payment.PaymentMethod = method
+			return nil
+		}
+
+		payment = domain.NewPayment(orderID, customerID, order.TotalAmount, "THB", "STUB", method)
+		if err := s.paymentRepo.Create(txCtx, payment); err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return payment, nil
+}
+
+// lockForCharge โหลด order (lock) และเช็คว่า payment ยังเป็นตัวที่เราเริ่มทำไว้ตอนต้นหรือไม่
+//
+// superseded = true เมื่อระหว่างรอ gateway มี request อื่นบันทึก charge ของมันไปแล้ว หรือเงินเข้าแล้ว
+// → ห้ามเขียนทับ เพราะ charge ID ใน DB คือทางเดียวที่ webhook ใช้หา payment เจอ
+func (s *orderCommandService) lockForCharge(txCtx context.Context, payment *domain.Payment, previousChargeID string) (order *domain.Order, superseded bool, err error) {
+	order, err = s.cmdRepo.GetOrderByIDForUpdate(txCtx, payment.OrderID)
+	if err != nil {
+		return nil, false, err
+	}
+	current, err := s.paymentRepo.FindByOrderID(txCtx, payment.OrderID)
+	if err != nil {
+		return nil, false, err
+	}
+	superseded = current.ID != payment.ID || current.GatewayChargeID != previousChargeID || current.Settled()
+	return order, superseded, nil
+}
+
+// recordChargeSuccess: gateway ตัดเงินสำเร็จทันที → PAID หรือจดคืนเงินถ้า order ถูกยกเลิกไประหว่างรอ
+func (s *orderCommandService) recordChargeSuccess(ctx context.Context, payment *domain.Payment, previousChargeID string, charge *gateway.ChargeResponse) (*dto.PaymentRes, error) {
+	var orderGone, superseded bool
+	err := s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
+		var order *domain.Order
+		var err error
+		order, superseded, err = s.lockForCharge(txCtx, payment, previousChargeID)
+		if err != nil || superseded {
+			return err
+		}
+
+		payment.MarkSuccess(charge.ChargeID)
+		if err := order.MarkPaid(); err != nil {
+			// order ถูกยกเลิกระหว่างรอ gateway → stock คืนไปแล้ว ห้ามเปลี่ยนเป็น PAID → จดว่าต้องคืนเงิน
+			orderGone = true
+			payment.MarkRefundPending()
+			return s.paymentRepo.UpdateStatus(txCtx, payment)
+		}
+		if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
+			return err
+		}
+		if err := s.cmdRepo.UpdateOrderStatus(txCtx, order.ID, order.Status); err != nil {
+			return err
+		}
+		return s.cmdRepo.SaveDomainEvents(txCtx, order)
+	})
+	if err != nil {
+		logs.Error(fmt.Sprintf("Charge %s for order %s succeeded but could not be saved; needs manual reconciliation: %v", charge.ChargeID, payment.OrderID, err))
+		return nil, errs.NewUnexpectedError()
+	}
+	if superseded {
+		// WHY คืนเงินตรงนี้เลย ไม่จดให้ RefundWorker?
+		//   - payment record ของ order นี้ถูกใช้กับ charge อื่นไปแล้ว ไม่มีที่ให้จดก้อนที่ตัดซ้ำ
+		//   - เกิดเฉพาะ gateway ที่ตอบ SUCCESS ทันที (stub) — Stripe ตอบ PENDING เสมอ
+		if err := s.paymentGateway.Refund(ctx, charge.ChargeID, 0); err != nil {
+			logs.Error(fmt.Sprintf("Duplicate charge %s for order %s could not be refunded; needs manual reconciliation: %v", charge.ChargeID, payment.OrderID, err))
+		}
+		return nil, errs.NewConflictError("another payment for this order is already in progress")
+	}
+	if orderGone {
+		return nil, errs.NewConflictError("order was cancelled while the payment was processing; the charge will be refunded")
+	}
+	return mapper.ToPaymentRes(payment), nil
+}
+
+// recordChargePending: gateway รอลูกค้าจ่าย (PromptPay QR / บัตรที่ต้องทำ 3DS) → AWAITING_PAYMENT รอ webhook
+//
+// WHY ต้องบันทึก ChargeID?
+//   - webhook มาพร้อม chargeID อย่างเดียว ถ้าไม่บันทึกไว้จะหา payment record ไม่เจอ
+func (s *orderCommandService) recordChargePending(ctx context.Context, payment *domain.Payment, previousChargeID string, charge *gateway.ChargeResponse) (*dto.PaymentRes, error) {
+	var orderGone, superseded bool
+	err := s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
+		var order *domain.Order
+		var err error
+		order, superseded, err = s.lockForCharge(txCtx, payment, previousChargeID)
+		if err != nil || superseded {
+			return err
+		}
+
+		payment.GatewayChargeID = charge.ChargeID
+		if order.Status != domain.OrderStatusConfirmed && order.Status != domain.OrderStatusAwaitingPayment {
+			// WHY ยังเก็บ charge ID ทั้งที่ order ไปแล้ว?
+			//   - ถ้าปิด charge ข้างล่างไม่สำเร็จแล้วมีเงินเข้ามา webhook จะยังหาเจอและจดคืนเงินให้
+			orderGone = true
+			payment.MarkFailed("order was cancelled while the payment was being created")
+			return s.paymentRepo.UpdateStatus(txCtx, payment)
+		}
+
+		payment.Status = domain.PaymentStatusPending
+		if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
+			return err
+		}
+		// transition CONFIRMED → AWAITING_PAYMENT เฉพาะครั้งแรก (repay = AWAITING_PAYMENT อยู่แล้ว)
+		if order.Status == domain.OrderStatusConfirmed {
+			if err := order.MarkAwaitingPayment(); err != nil {
 				return err
 			}
 			if err := s.cmdRepo.UpdateOrderStatus(txCtx, order.ID, order.Status); err != nil {
 				return err
 			}
-			return s.cmdRepo.SaveDomainEvents(txCtx, order)
-		}); err != nil {
-			logs.Error(err)
-			return nil, errs.NewUnexpectedError()
 		}
-
-	case "PENDING":
-		// Async payment (e.g. PromptPay) — รอ webhook callback
-		// WHY ต้องบันทึก ChargeID ใน PENDING case?
-		//   - เมื่อ webhook มา → FindByGatewayChargeID(chargeID) → update สำเร็จ
-		//   - ถ้าไม่บันทึก ChargeID → webhook callback หา payment record ไม่เจอ
-		payment.Status = domain.PaymentStatusPending
-		payment.GatewayChargeID = chargeResult.ChargeID
-		if err := s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
-			if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
-				return err
-			}
-			// transition CONFIRMED → AWAITING_PAYMENT เฉพาะครั้งแรก
-			// ถ้า order = AWAITING_PAYMENT อยู่แล้ว (repay) ไม่ต้อง transition ซ้ำ
-			if order.Status == domain.OrderStatusConfirmed {
-				if err := order.MarkAwaitingPayment(); err != nil {
-					return err
-				}
-				if err := s.cmdRepo.UpdateOrderStatus(txCtx, order.ID, order.Status); err != nil {
-					return err
-				}
-			}
-			// WHY ต้อง SaveDomainEvents ทั้งที่ path นี้ไม่มี compensation?
-			//   - MarkAwaitingPayment raise OrderAwaitingPaymentEvent เพื่อให้ order_history
-			//     ตามสถานะทัน ถ้าไม่ flush ลง outbox ที่นี่ event จะถูกทิ้งไปเงียบๆ
-			//   - repay path (order = AWAITING_PAYMENT อยู่แล้ว) ไม่มี event → Pop คืน [] → no-op
-			return s.cmdRepo.SaveDomainEvents(txCtx, order)
-		}); err != nil {
+		// OrderAwaitingPaymentEvent ให้ order_history ตามสถานะทัน (repay ไม่มี event → no-op)
+		return s.cmdRepo.SaveDomainEvents(txCtx, order)
+	})
+	if err != nil || superseded || orderGone {
+		if err != nil {
 			logs.Error(err)
-			return nil, errs.NewUnexpectedError()
 		}
-		// ClientSecret + QRImageURL ส่งกลับ frontend
-		// ClientSecret: สำหรับ 3DS modal (credit card ที่ต้อง confirm ซ้ำ)
-		// QRImageURL:   สำหรับ PromptPay — frontend แสดงรูปโดยตรง ไม่ต้อง confirm อีก
-		res := mapper.ToPaymentRes(payment)
-		res.ClientSecret = chargeResult.ClientSecret
-		res.QRImageURL = chargeResult.QRImageURL
-		return res, nil
-
-	default: // FAILED
-		payment.MarkFailed("charge declined")
-		_ = s.paymentRepo.UpdateStatus(ctx, payment)
-		return nil, errs.NewValidationError("payment was declined")
+		// ลูกค้าไม่ได้ QR/client_secret ตัวนี้ไป → ปิดทิ้ง ไม่ให้ค้างจ่ายได้ที่ gateway
+		if cancelErr := s.paymentGateway.CancelCharge(ctx, charge.ChargeID); cancelErr != nil {
+			logs.Error(fmt.Sprintf("Unused charge %s for order %s could not be cancelled: %v", charge.ChargeID, payment.OrderID, cancelErr))
+		}
+		switch {
+		case superseded:
+			return nil, errs.NewConflictError("another payment for this order is already in progress")
+		case orderGone && err == nil:
+			return nil, errs.NewConflictError("order was cancelled while the payment was being created")
+		}
+		return nil, errs.NewUnexpectedError()
 	}
 
-	return mapper.ToPaymentRes(payment), nil
+	// ClientSecret: สำหรับ 3DS modal (บัตร) / QRImageURL: รูป QR ของ PromptPay ที่ frontend แสดงได้เลย
+	res := mapper.ToPaymentRes(payment)
+	res.ClientSecret = charge.ClientSecret
+	res.QRImageURL = charge.QRImageURL
+	return res, nil
+}
+
+// recordChargeFailure mark payment FAILED ถ้ายังเป็นรอบของเรา (ลูกค้ากดจ่ายใหม่ได้)
+// บันทึกไม่ได้ก็แค่ log เพราะ payment ที่ค้าง PENDING กดจ่ายใหม่ได้เหมือนกัน
+func (s *orderCommandService) recordChargeFailure(ctx context.Context, payment *domain.Payment, previousChargeID, reason string) {
+	err := s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
+		_, superseded, err := s.lockForCharge(txCtx, payment, previousChargeID)
+		if err != nil || superseded {
+			return err
+		}
+		payment.MarkFailed(reason)
+		return s.paymentRepo.UpdateStatus(txCtx, payment)
+	})
+	if err != nil {
+		logs.Error(fmt.Sprintf("Could not mark payment %s as failed: %v", payment.ID, err))
+	}
+}
+
+// releasePreviousCharge ปิด PaymentIntent ตัวเก่าก่อนออกตัวใหม่ตอนลูกค้ากดขอ QR / จ่ายซ้ำ
+//
+// WHY ต้องปิดตัวเก่า?
+//   - repay จะเขียน GatewayChargeID ใหม่ทับตัวเก่า → ระบบไม่รู้จัก PaymentIntent เก่าอีกต่อไป
+//   - ถ้าตัวเก่ายังเปิด ลูกค้าสแกน QR เก่า / ใช้ client_secret เก่าจ่ายได้ → webhook หา payment ไม่เจอ
+//     → เงินเข้าแต่ไม่มี order ไหนรับรู้
+//   - ถ้าลูกค้าจ่ายทั้งสองตัว → โดนตัดเงินสองครั้ง
+//
+// WHY ถาม status ก่อน cancel และไม่ออกตัวใหม่ถ้าถามไม่ได้?
+//   - ตัวเก่าอาจจ่ายสำเร็จไปแล้ว (webhook ยังไม่มา) → ออกตัวใหม่ = เปิดทางให้จ่ายซ้ำ
+//   - ถามไม่ได้ = ไม่รู้ความจริง → ปฏิเสธ request นี้ปลอดภัยกว่า ลูกค้ากดใหม่ได้
+func (s *orderCommandService) releasePreviousCharge(ctx context.Context, payment *domain.Payment) error {
+	if payment.GatewayChargeID == "" {
+		return nil
+	}
+	chargeID := payment.GatewayChargeID
+
+	status, err := s.paymentGateway.GetChargeStatus(ctx, chargeID)
+	if err != nil {
+		logs.Error(fmt.Sprintf("Repay order %s: cannot check previous charge %s: %v", payment.OrderID, chargeID, err))
+		return errs.NewUnexpectedError()
+	}
+
+	switch status {
+	case gateway.ChargeStatusCanceled:
+		return nil
+	case gateway.ChargeStatusOpen:
+		if err := s.paymentGateway.CancelCharge(ctx, chargeID); err != nil {
+			// อาจเพราะลูกค้าเพิ่งจ่ายตัวเก่าสำเร็จพอดี → ห้ามออกตัวใหม่
+			logs.Error(fmt.Sprintf("Repay order %s: cannot cancel previous charge %s: %v", payment.OrderID, chargeID, err))
+			return errs.NewUnexpectedError()
+		}
+		return nil
+	case gateway.ChargeStatusSucceeded, gateway.ChargeStatusProcessing:
+		// เงินเข้าแล้ว/กำลังเข้า → webhook หรือ PaymentTimeoutChecker จะปิด order เป็น PAID เอง
+		logs.Warn(fmt.Sprintf("Repay order %s refused: previous charge %s is %s", payment.OrderID, chargeID, status))
+		return errs.NewConflictError("payment for this order has already been received and is being processed")
+	default:
+		logs.Error(fmt.Sprintf("Repay order %s: unknown status %q for previous charge %s", payment.OrderID, status, chargeID))
+		return errs.NewUnexpectedError()
+	}
 }
 
 // ─── USE CASE: Handle Payment Webhook ────────────────────────────────────────
@@ -507,6 +649,14 @@ func (s *orderCommandService) HandlePaymentWebhook(ctx context.Context, req *dto
 	payment, err := s.paymentRepo.FindByGatewayChargeID(ctx, webhookEvent.ChargeID)
 	if err != nil {
 		if errors.Is(err, domain.ErrPaymentNotFound) {
+			// WHY SUCCESS ต้อง log เป็น Error?
+			//   - เงินเข้าแล้วแต่หา payment ไม่เจอ = ไม่มีใครดูแลเงินก้อนนี้ ต้องให้คนเห็นแล้วไปตรวจ
+			//   - ปกติไม่ควรเกิด: releasePreviousCharge ปิดตัวเก่าก่อนเขียนทับ charge ID เสมอ
+			if webhookEvent.Status == "SUCCESS" {
+				logs.Error(fmt.Sprintf("Webhook: charge %s (order %s) succeeded but no payment record has this charge ID; needs manual reconciliation",
+					webhookEvent.ChargeID, webhookEvent.OrderID))
+				return nil
+			}
 			logs.Warn(fmt.Sprintf("Webhook: payment not found for charge %s, skipping", webhookEvent.ChargeID))
 			return nil
 		}
@@ -514,90 +664,140 @@ func (s *orderCommandService) HandlePaymentWebhook(ctx context.Context, req *dto
 		return errs.NewUnexpectedError()
 	}
 
-	// 3. Idempotency: already processed
-	// WHY เช็คก่อน process?
-	//   - Webhook จาก gateway อาจถูกส่งซ้ำ (at-least-once delivery)
-	//   - ถ้าไม่เช็ค → MarkPaid() ถูกเรียกซ้ำ → domain อาจ panic หรือ double-emit event
-	if payment.Status == domain.PaymentStatusSuccess || payment.Status == domain.PaymentStatusFailed {
-		return nil
-	}
-
-	// 4. Load order
-	order, err := s.cmdRepo.GetOrderByID(ctx, payment.OrderID)
-	if err != nil {
-		logs.Error(err)
-		return errs.NewUnexpectedError()
-	}
-
-	// 5. Process result ใน TX
+	// 3. จัดการใน TX เดียว โดย lock order ก่อน แล้วอ่าน payment ใหม่
+	//
+	// WHY ไม่ใช้ payment ที่อ่านไว้ข้างบน?
+	//   - webhook ซ้ำสองตัวมาพร้อมกัน ทั้งคู่อ่านได้ PENDING → ตัวที่สองต้องรอ lock
+	//     พอได้ lock แล้วอ่านใหม่จึงเห็นว่าตัวแรกทำไปแล้ว ไม่ส่ง OrderPaidEvent ซ้ำ
+	//   - ตัวข้างบนใช้แค่หาว่าเป็นของ order ไหน
 	return s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
+		order, err := s.cmdRepo.GetOrderByIDForUpdate(txCtx, payment.OrderID)
+		if err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+		payment, err := s.paymentRepo.FindByGatewayChargeID(txCtx, webhookEvent.ChargeID)
+		if err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+
 		switch webhookEvent.Status {
 		case "SUCCESS":
-			payment.MarkSuccess(webhookEvent.ChargeID)
-			if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
-				logs.Error(err)
-				return errs.NewUnexpectedError()
-			}
-			if err := order.MarkPaid(); err != nil {
-				logs.Error(err)
-				return errs.NewUnexpectedError()
-			}
-			if err := s.cmdRepo.UpdateOrderStatus(txCtx, order.ID, order.Status); err != nil {
-				logs.Error(err)
-				return errs.NewUnexpectedError()
-			}
-			return s.cmdRepo.SaveDomainEvents(txCtx, order)
-
+			return s.applyPaymentSucceeded(txCtx, order, payment, webhookEvent.ChargeID)
 		case "FAILED":
-			payment.MarkFailed("gateway reported failure")
-			if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
-				logs.Error(err)
-				return errs.NewUnexpectedError()
-			}
-			if err := order.MarkPaymentFailed("gateway reported failure"); err != nil {
-				logs.Error(err)
-				return errs.NewUnexpectedError()
-			}
-			if err := s.cmdRepo.UpdateOrderStatus(txCtx, order.ID, order.Status); err != nil {
-				logs.Error(err)
-				return errs.NewUnexpectedError()
-			}
-			return s.cmdRepo.SaveDomainEvents(txCtx, order)
+			return s.applyPaymentFailed(txCtx, order, payment)
 		}
 		return nil
 	})
 }
 
-// refundIfPaid ตรวจสอบและ refund ถ้า order ถูกจ่ายเงินไปแล้ว (ก่อน cancel)
+// applyPaymentSucceeded: gateway ยืนยันว่าเงินเข้าแล้ว → ปิด order เป็น PAID หรือจดคืนเงิน
+// ต้องเรียกใน TX ที่ lock order ไว้แล้ว
 //
-// WHY ต้อง refund ก่อน cancel?
-//   - ถ้า cancel โดยไม่ refund → ลูกค้าเสียเงินแต่ไม่ได้ของ
-//   - CancelOrder + AdminCancelOrder ทั้งคู่เรียก refundIfPaid ก่อนเสมอ
+// WHY payment ที่เป็น FAILED ยังต้องทำต่อ?
+//   - FAILED ไม่ได้แปลว่าเงินไม่เข้า: timeout checker / payment_failed webhook mark ไปแล้ว
+//     แต่ลูกค้ายังใช้ client_secret เดิมจ่ายสำเร็จทีหลังได้ → ถ้าข้าม ลูกค้าเสียเงินฟรี
 //
-// WHY check payment.Status == SUCCESS ก่อนเรียก Refund?
-//   - payment อาจอยู่ใน PENDING (async) หรือ FAILED → ไม่มีเงินที่ต้อง refund
-//   - Refund เฉพาะที่ gateway ยืนยันแล้ว (SUCCESS) เท่านั้น
-func (s *orderCommandService) refundIfPaid(ctx context.Context, order *domain.Order) error {
-	if order.Status != domain.OrderStatusPaid {
+// WHY order CANCELLED → คืนเงิน แทนที่จะชุบกลับเป็น PAID?
+//   - OrderCancelledEvent ออกไปแล้ว → stock คืนไปแล้ว ของอาจถูกคนอื่นซื้อไป
+//
+// WHY แค่จด REFUND_PENDING ไม่สั่งคืนเงินที่นี่?
+//   - จดลง DB สำเร็จ = ตอบ 200 ได้เลย RefundWorker ลองซ้ำเองจนสำเร็จ ไม่ต้องหวังให้ Stripe ส่ง webhook ซ้ำ
+//   - ไม่ต้องเรียก Stripe ระหว่างถือ lock
+func (s *orderCommandService) applyPaymentSucceeded(txCtx context.Context, order *domain.Order, payment *domain.Payment, chargeID string) error {
+	if payment.Settled() {
+		return nil // webhook ซ้ำ หรือ PaymentTimeoutChecker จัดการไปแล้ว
+	}
+
+	switch order.Status {
+	case domain.OrderStatusConfirmed, domain.OrderStatusAwaitingPayment:
+		if err := order.MarkPaid(); err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+		if err := s.cmdRepo.UpdateOrderStatus(txCtx, order.ID, order.Status); err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+		payment.MarkSuccess(chargeID)
+		if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+		return s.cmdRepo.SaveDomainEvents(txCtx, order)
+
+	case domain.OrderStatusCancelled:
+		logs.Warn(fmt.Sprintf("Webhook: charge %s succeeded for CANCELLED order %s; refund requested", chargeID, order.ID))
+		payment.MarkSuccess(chargeID)
+		payment.MarkRefundPending()
+		if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+		return nil
+
+	default:
+		// PAID ด้วย payment อื่น / COMPLETED / PENDING — ไม่ควรเกิด ต้องให้คนตรวจ
+		// WHY ไม่คืน error? — retry กี่รอบผลก็เหมือนเดิม Stripe จะยิงซ้ำไปหลายวันเปล่าๆ
+		logs.Error(fmt.Sprintf("Webhook: charge %s succeeded but order %s is %s and payment %s is %s; needs manual reconciliation",
+			chargeID, order.ID, order.Status, payment.ID, payment.Status))
 		return nil
 	}
-	payment, err := s.paymentRepo.FindByOrderID(ctx, order.ID)
-	if err != nil {
-		if errors.Is(err, domain.ErrPaymentNotFound) {
-			return nil
-		}
+}
+
+// applyPaymentFailed: gateway แจ้งว่าจ่ายไม่สำเร็จ → payment FAILED และยกเลิก order ที่รอจ่ายอยู่
+// ต้องเรียกใน TX ที่ lock order ไว้แล้ว
+func (s *orderCommandService) applyPaymentFailed(txCtx context.Context, order *domain.Order, payment *domain.Payment) error {
+	// เงินเข้าไปแล้ว (event มาสลับลำดับ) หรือเคยจดไปแล้ว → ไม่มีอะไรต้องทำ
+	if payment.Settled() || payment.Status == domain.PaymentStatusFailed {
+		return nil
+	}
+	payment.MarkFailed("gateway reported failure")
+	if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
 		logs.Error(err)
 		return errs.NewUnexpectedError()
 	}
-	if payment.Status != domain.PaymentStatusSuccess {
+	// WHY ข้ามถ้า order ไม่ใช่ AWAITING_PAYMENT?
+	//   - order อาจถูกยกเลิกไปก่อนแล้ว → MarkPaymentFailed คืน error → ตอบ 500 → Stripe ยิงซ้ำไม่จบ
+	if order.Status != domain.OrderStatusAwaitingPayment {
 		return nil
 	}
-	if err := s.paymentGateway.Refund(ctx, payment.GatewayChargeID, payment.Amount); err != nil {
-		logs.Error(fmt.Sprintf("Refund failed for order %s: %v", order.ID, err))
+	if err := order.MarkPaymentFailed("gateway reported failure"); err != nil {
+		logs.Error(err)
 		return errs.NewUnexpectedError()
 	}
-	payment.MarkRefunded()
-	if err := s.paymentRepo.UpdateStatus(ctx, payment); err != nil {
+	if err := s.cmdRepo.UpdateOrderStatus(txCtx, order.ID, order.Status); err != nil {
+		logs.Error(err)
+		return errs.NewUnexpectedError()
+	}
+	return s.cmdRepo.SaveDomainEvents(txCtx, order)
+}
+
+// requestRefundIfPaid จดว่าต้องคืนเงิน (REFUND_PENDING) ถ้า order ถูกจ่ายไปแล้ว
+// ต้องเรียกใน TX เดียวกับที่ยกเลิก order และ lock order ไว้แล้ว
+//
+// WHY ไม่สั่งคืนเงินที่ Stripe ตรงนี้เลย?
+//   - DB rollback ดึงเงินที่ Stripe คืนไปแล้วกลับมาไม่ได้: ถ้าดับหลัง Stripe คืนเงินแต่ก่อน commit
+//     → ลูกค้าได้เงินคืนแล้ว แต่ order ยังเป็น PAID → อาจส่งของฟรี และไม่มีใครมาลองใหม่
+//   - จดพร้อมการยกเลิก = สำเร็จทั้งคู่หรือไม่เกิดเลย แล้ว RefundWorker สั่งคืนจนสำเร็จ
+//   - Stripe ล่มอยู่ ลูกค้าก็ยังยกเลิกได้
+func (s *orderCommandService) requestRefundIfPaid(txCtx context.Context, order *domain.Order) error {
+	if order.Status != domain.OrderStatusPaid {
+		return nil
+	}
+	payment, err := s.paymentRepo.FindByOrderID(txCtx, order.ID)
+	if err != nil && !errors.Is(err, domain.ErrPaymentNotFound) {
+		logs.Error(err)
+		return errs.NewUnexpectedError()
+	}
+	if payment == nil || payment.Status != domain.PaymentStatusSuccess {
+		// order PAID แต่ไม่มี payment ที่จ่ายสำเร็จ = ข้อมูลไม่ตรงกัน → ยกเลิกได้ แต่ต้องให้คนตรวจเรื่องเงิน
+		logs.Error(fmt.Sprintf("Cancelling PAID order %s but it has no successful payment to refund; needs manual reconciliation", order.ID))
+		return nil
+	}
+	payment.MarkRefundPending()
+	if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
 		logs.Error(err)
 		return errs.NewUnexpectedError()
 	}

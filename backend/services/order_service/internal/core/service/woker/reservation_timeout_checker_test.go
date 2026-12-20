@@ -15,7 +15,7 @@ type fakeOrderRepo struct {
 	repo.OrderCommandRepository
 
 	stale   []*domain.Order          // ผลของ FindStalePendingOrders
-	current map[string]*domain.Order // สถานะล่าสุดใน "DB" ที่ GetOrderByID คืน
+	current map[string]*domain.Order // สถานะล่าสุดใน "DB" ที่ GetOrderByIDForUpdate คืน
 	findErr error
 	loadErr map[string]error
 	// dbStatus คือ status ที่ CAS เห็นตอน UPDATE — ตั้งต่างจาก current เพื่อจำลอง
@@ -34,7 +34,7 @@ func (f *fakeOrderRepo) FindStalePendingOrders(context.Context, time.Duration, i
 	return f.stale, f.findErr
 }
 
-func (f *fakeOrderRepo) GetOrderByID(_ context.Context, id string) (*domain.Order, error) {
+func (f *fakeOrderRepo) GetOrderByIDForUpdate(_ context.Context, id string) (*domain.Order, error) {
 	if err := f.loadErr[id]; err != nil {
 		return nil, err
 	}

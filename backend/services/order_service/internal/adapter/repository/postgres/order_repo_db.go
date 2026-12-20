@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type orderRepository struct {
@@ -72,6 +73,29 @@ func (r *orderRepository) GetOrderByID(ctx context.Context, id string) (*domain.
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, domain.ErrOrderNotFound
 		}
+		return nil, err
+	}
+
+	return orderEntity.ToOrderDomain(), nil
+}
+
+// GetOrderByIDForUpdate: SELECT ... FROM orders WHERE id = ? FOR UPDATE แล้ว preload items
+// WHY lock แค่แถว orders ไม่ lock order_items ด้วย?
+//   - สิ่งที่แย่งกันเขียนคือ orders.status ส่วน items ไม่ถูกแก้หลังสร้าง order
+//   - Preload เป็น query แยก ถ้าใส่ Clauses ไว้ก่อน Preload, GORM จะใส่ FOR UPDATE ให้ query items ด้วย
+//     จึงแยกเป็น 2 ขั้น: lock แถว order ก่อน แล้วค่อยโหลด items แบบปกติ
+func (r *orderRepository) GetOrderByIDForUpdate(ctx context.Context, id string) (*domain.Order, error) {
+	orderEntity := &entity.OrderEntity{}
+
+	db := r.GetDB(ctx)
+	err := db.Clauses(clause.Locking{Strength: "UPDATE"}).First(orderEntity, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, domain.ErrOrderNotFound
+		}
+		return nil, err
+	}
+	if err := db.Where("order_id = ?", id).Find(&orderEntity.Items).Error; err != nil {
 		return nil, err
 	}
 

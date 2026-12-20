@@ -40,3 +40,16 @@ func (g *StubPaymentGateway) VerifyWebhook(_ string, payload []byte) (*gateway.W
 func (g *StubPaymentGateway) Refund(_ context.Context, _ string, _ float64) error {
 	return nil
 }
+
+// GetChargeStatus ของ stub คืน OPEN เสมอ
+// WHY ไม่คืน SUCCEEDED?
+//   - stub ไม่มีเงินจริง ถ้าคืน SUCCEEDED → timeout checker จะ mark order PAID ทั้งที่ไม่มีใครจ่าย
+//   - OPEN → checker ทำแบบเดิมก่อนมี gateway check คือ cancel order ที่ค้างจ่าย
+func (g *StubPaymentGateway) GetChargeStatus(_ context.Context, _ string) (gateway.ChargeStatus, error) {
+	return gateway.ChargeStatusOpen, nil
+}
+
+// CancelCharge ของ stub ไม่ต้องทำอะไร — ไม่มี charge จริงให้ยกเลิก
+func (g *StubPaymentGateway) CancelCharge(_ context.Context, _ string) error {
+	return nil
+}
