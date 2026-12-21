@@ -23,6 +23,17 @@ const stripePromise = loadStripe(
 
 type PaymentMethod = "promptpay" | "credit";
 
+// ช่องที่อยู่ที่ order_service บังคับ (ShippingAddressReq) → ขาดช่องไหนก็สั่งซื้อไม่ผ่าน
+const ADDRESS_FIELDS = {
+  full_name: "ชื่อ-นามสกุล",
+  address_line: "ที่อยู่",
+  phone: "เบอร์โทรศัพท์",
+  sub_district: "แขวง/ตำบล",
+  district: "เขต/อำเภอ",
+  province: "จังหวัด",
+  postal_code: "รหัสไปรษณีย์",
+};
+
 // ─── Inner checkout form (ต้องอยู่ใน <Elements> provider) ───────────────────
 function CheckoutForm() {
   const { cart, clearCart } = useCart();
@@ -122,13 +133,14 @@ function CheckoutForm() {
   // ยอดที่ backend เก็บจริง (ใช้แสดงบน QR screen หลัง clearCart() แล้ว)
   const [chargedAmount, setChargedAmount] = useState<number>(0);
 
+  const missingFields = (Object.keys(ADDRESS_FIELDS) as (keyof typeof ADDRESS_FIELDS)[])
+    .filter((field) => !address[field].trim())
+    .map((field) => ADDRESS_FIELDS[field]);
+
   const canSubmit =
     !!stripe &&
     !!elements &&
-    !!address.full_name &&
-    !!address.phone &&
-    !!address.address_line &&
-    !!address.postal_code &&
+    missingFields.length === 0 &&
     !submitting &&
     items.length > 0 &&
     subtotal > 0 &&
@@ -638,6 +650,11 @@ function CheckoutForm() {
             >
               {submitting ? "กำลังดำเนินการ..." : "ยืนยันการสั่งซื้อ"}
             </button>
+            {missingFields.length > 0 && (
+              <p className="text-center text-xs text-on-surface-variant mt-3">
+                ยังไม่ได้กรอก: {missingFields.join(", ")}
+              </p>
+            )}
             <p className="text-center text-[10px] text-on-surface-variant mt-3 px-2 leading-relaxed">
               การคลิกปุ่ม &ldquo;ยืนยันการสั่งซื้อ&rdquo; แสดงว่าคุณยอมรับ <span className="underline cursor-pointer">ข้อกำหนดและเงื่อนไข</span> ของเรา
             </p>
