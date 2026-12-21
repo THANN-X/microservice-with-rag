@@ -526,6 +526,7 @@ func (s *orderCommandService) recordChargePending(ctx context.Context, payment *
 		}
 
 		payment.Status = domain.PaymentStatusPending
+		payment.FailedReason = "" // เหตุผลของรอบก่อนไม่เกี่ยวกับรอบนี้แล้ว
 		if err := s.paymentRepo.UpdateStatus(txCtx, payment); err != nil {
 			return err
 		}
@@ -686,7 +687,7 @@ func (s *orderCommandService) HandlePaymentWebhook(ctx context.Context, req *dto
 		case "SUCCESS":
 			return s.applyPaymentSucceeded(txCtx, order, payment, webhookEvent.ChargeID)
 		case "FAILED":
-			return s.applyPaymentFailed(txCtx, order, payment)
+			return s.applyPaymentFailed(txCtx, payment)
 		}
 		return nil
 	})
@@ -746,9 +747,15 @@ func (s *orderCommandService) applyPaymentSucceeded(txCtx context.Context, order
 	}
 }
 
-// applyPaymentFailed: gateway แจ้งว่าจ่ายไม่สำเร็จ → payment FAILED และยกเลิก order ที่รอจ่ายอยู่
+// applyPaymentFailed: gateway แจ้งว่าจ่ายครั้งนี้ไม่ผ่าน (บัตรถูกปฏิเสธ / 3DS ไม่ผ่าน) → payment FAILED
 // ต้องเรียกใน TX ที่ lock order ไว้แล้ว
-func (s *orderCommandService) applyPaymentFailed(txCtx context.Context, order *domain.Order, payment *domain.Payment) error {
+//
+// WHY ไม่ยกเลิก order?
+//   - บัตรใบนี้ไม่ผ่าน ไม่ได้แปลว่าลูกค้าเลิกซื้อ → ให้ลองบัตรอื่นหรือ PromptPay กับ order เดิมได้ (ProcessPayment)
+//   - PaymentIntent ที่ Stripe ก็ยังเปิดรับการจ่ายอยู่ ยกเลิก order ตอนนี้ = เงินเข้ามาทีหลังได้โดยไม่มีของให้
+//   - ถ้าไม่จ่ายจริงๆ PaymentTimeoutChecker จะปิด PaymentIntent ยกเลิก order และคืน stock ให้เอง
+//     นับจากตอนที่เริ่มรอจ่าย ลองบัตรกี่ใบก็ไม่ต่อเวลา
+func (s *orderCommandService) applyPaymentFailed(txCtx context.Context, payment *domain.Payment) error {
 	// เงินเข้าไปแล้ว (event มาสลับลำดับ) หรือเคยจดไปแล้ว → ไม่มีอะไรต้องทำ
 	if payment.Settled() || payment.Status == domain.PaymentStatusFailed {
 		return nil
@@ -758,20 +765,7 @@ func (s *orderCommandService) applyPaymentFailed(txCtx context.Context, order *d
 		logs.Error(err)
 		return errs.NewUnexpectedError()
 	}
-	// WHY ข้ามถ้า order ไม่ใช่ AWAITING_PAYMENT?
-	//   - order อาจถูกยกเลิกไปก่อนแล้ว → MarkPaymentFailed คืน error → ตอบ 500 → Stripe ยิงซ้ำไม่จบ
-	if order.Status != domain.OrderStatusAwaitingPayment {
-		return nil
-	}
-	if err := order.MarkPaymentFailed("gateway reported failure"); err != nil {
-		logs.Error(err)
-		return errs.NewUnexpectedError()
-	}
-	if err := s.cmdRepo.UpdateOrderStatus(txCtx, order.ID, order.Status); err != nil {
-		logs.Error(err)
-		return errs.NewUnexpectedError()
-	}
-	return s.cmdRepo.SaveDomainEvents(txCtx, order)
+	return nil
 }
 
 // requestRefundIfPaid จดว่าต้องคืนเงิน (REFUND_PENDING) ถ้า order ถูกจ่ายไปแล้ว

@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import Image from "next/image";
 import { useCart } from "@/context/cart-context";
 import { useAuth } from "@/context/auth-context";
-import { orderService } from "@/lib/services";
+import { orderService, isPaymentAlreadyReceived } from "@/lib/services";
 import { formatBaht } from "@/lib/utils";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -22,6 +22,17 @@ const stripePromise = loadStripe(
 );
 
 type PaymentMethod = "promptpay" | "credit";
+
+// ช่องที่อยู่ที่ order_service บังคับ (ShippingAddressReq) → ขาดช่องไหนก็สั่งซื้อไม่ผ่าน
+const ADDRESS_FIELDS = {
+  full_name: "ชื่อ-นามสกุล",
+  address_line: "ที่อยู่",
+  phone: "เบอร์โทรศัพท์",
+  sub_district: "แขวง/ตำบล",
+  district: "เขต/อำเภอ",
+  province: "จังหวัด",
+  postal_code: "รหัสไปรษณีย์",
+};
 
 // ─── Inner checkout form (ต้องอยู่ใน <Elements> provider) ───────────────────
 function CheckoutForm() {
@@ -122,13 +133,14 @@ function CheckoutForm() {
   // ยอดที่ backend เก็บจริง (ใช้แสดงบน QR screen หลัง clearCart() แล้ว)
   const [chargedAmount, setChargedAmount] = useState<number>(0);
 
+  const missingFields = (Object.keys(ADDRESS_FIELDS) as (keyof typeof ADDRESS_FIELDS)[])
+    .filter((field) => !address[field].trim())
+    .map((field) => ADDRESS_FIELDS[field]);
+
   const canSubmit =
     !!stripe &&
     !!elements &&
-    !!address.full_name &&
-    !!address.phone &&
-    !!address.address_line &&
-    !!address.postal_code &&
+    missingFields.length === 0 &&
     !submitting &&
     items.length > 0 &&
     subtotal > 0 &&
@@ -161,9 +173,9 @@ function CheckoutForm() {
     setSubmitting(true);
     setError(null);
 
+    // Idempotency: ถ้ามี order ค้างอยู่ (payment fail ก่อนหน้า) → ใช้ order เดิม ไม่สร้างใหม่
+    let orderId = pendingOrderId;
     try {
-      // Idempotency: ถ้ามี order ค้างอยู่ (payment fail ก่อนหน้า) → ใช้ order เดิม ไม่สร้างใหม่
-      let orderId = pendingOrderId;
       if (!orderId) {
         const orderRes = await orderService.create({
           items: items.map((i) => ({
@@ -189,11 +201,12 @@ function CheckoutForm() {
         setPendingOrderId(null);
         throw new Error("คำสั่งซื้อถูกยกเลิก กรุณาสั่งซื้อใหม่อีกครั้ง");
       }
-      // PAID/AWAITING_PAYMENT/COMPLETED → order ถูกชำระไปแล้ว (retry กับ order เก่า)
+      // AWAITING_PAYMENT → จ่ายรอบก่อนไม่ผ่าน (เช่น บัตรถูกปฏิเสธ) → จ่าย order เดิมต่อในหน้านี้ได้เลย
+      // PAID/COMPLETED → order ถูกชำระไปแล้ว (retry กับ order เก่า)
       // PENDING → ครบ 30 วินาทีแล้วยังไม่ได้ผลจอง stock → ไปหน้า order แทนการให้กดลองใหม่
       //   (ลองใหม่ก็ใช้ order เดิม รอซ้ำเปล่าๆ · หน้า order ชำระเงินได้เมื่อยืนยันแล้ว หรือยกเลิกเองได้
       //    ถ้าไม่มีผลเลย ReservationTimeoutChecker ยกเลิกให้เองหลัง 15 นาที)
-      if (orderStatus !== "CONFIRMED") {
+      if (orderStatus !== "CONFIRMED" && orderStatus !== "AWAITING_PAYMENT") {
         setPendingOrderId(null);
         router.push(`/orders/${orderId}`);
         return;
@@ -208,6 +221,13 @@ function CheckoutForm() {
         setSubmitting(false); // PromptPay แสดง QR อยู่หน้าเดิม — คืนปุ่ม
       }
     } catch (e) {
+      // รอบก่อนตัดเงินสำเร็จแล้วแต่หน้านี้ไม่รู้ (เน็ตหลุดตอนรอผล) → พาไปหน้า order ที่รอ webhook ให้อยู่แล้ว
+      if (orderId && isPaymentAlreadyReceived(e)) {
+        setPendingOrderId(null);
+        await clearCart().catch(() => {}); // ล้างตะกร้าไม่ได้ก็ต้องพาไปต่อ เพราะเงินเข้าแล้ว
+        router.push(`/orders/${orderId}`);
+        return;
+      }
       setError(e instanceof Error ? e.message : "เกิดข้อผิดพลาด กรุณาลองใหม่");
       setSubmitting(false); // error — คืนปุ่มให้กดใหม่ได้
       // ไม่ clear pendingOrderId → retry ครั้งถัดไปจะใช้ order เดิม
@@ -630,6 +650,11 @@ function CheckoutForm() {
             >
               {submitting ? "กำลังดำเนินการ..." : "ยืนยันการสั่งซื้อ"}
             </button>
+            {missingFields.length > 0 && (
+              <p className="text-center text-xs text-on-surface-variant mt-3">
+                ยังไม่ได้กรอก: {missingFields.join(", ")}
+              </p>
+            )}
             <p className="text-center text-[10px] text-on-surface-variant mt-3 px-2 leading-relaxed">
               การคลิกปุ่ม &ldquo;ยืนยันการสั่งซื้อ&rdquo; แสดงว่าคุณยอมรับ <span className="underline cursor-pointer">ข้อกำหนดและเงื่อนไข</span> ของเรา
             </p>

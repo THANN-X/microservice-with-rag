@@ -310,7 +310,8 @@ func (o *Order) MarkPaid() error {
 	return nil
 }
 
-// MarkPaymentFailed transitions AWAITING_PAYMENT → CANCELLED
+// MarkPaymentFailed transitions AWAITING_PAYMENT → CANCELLED เมื่อหมดเวลารอจ่าย
+// (บัตรถูกปฏิเสธไม่ใช้ตัวนี้ เพราะลูกค้ายังลองจ่ายใหม่ได้)
 // Raise OrderCancelledEvent เพื่อให้ product_service release stock
 func (o *Order) MarkPaymentFailed(reason string) error {
 	if o.Status != OrderStatusAwaitingPayment {

@@ -8,7 +8,7 @@
  *       แบ่งตาม domain: authService, productService, cartService, ฯลฯ
  */
 import { APP_CONFIG } from "./constants";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import type {
   LoginRequest,
   LoginAdminRequest,
@@ -171,6 +171,14 @@ export const orderService = {
   processPayment: (id: string, data: ProcessPaymentRequest) =>
     api.post<{ message: string; payment: PaymentResponse }>(`/api/orders/${id}/pay`, data),
 };
+
+// ข้อความที่ order_service ตอบ (409) เมื่อ Stripe ได้รับเงินแล้วแต่ webhook ยังมาไม่ถึง
+// ไม่มี error code ให้เช็ค → ถ้า backend เปลี่ยนข้อความ หน้าเว็บจะแสดงเป็น error ทั่วไปแทน
+const PAYMENT_RECEIVED_MESSAGE = "already been received";
+
+/** processPayment ถูกปฏิเสธเพราะเงินของ order นี้เข้าแล้ว → ห้ามให้ลูกค้าจ่ายซ้ำ */
+export const isPaymentAlreadyReceived = (e: unknown): boolean =>
+  e instanceof ApiError && e.status === 409 && e.message.includes(PAYMENT_RECEIVED_MESSAGE);
 
 /* ─── Order History (read operations from MongoDB) ───
  * What: ดึงประวัติคำสั่งซื้อสำหรับแสดงผลในหน้า "Orders" ของ user

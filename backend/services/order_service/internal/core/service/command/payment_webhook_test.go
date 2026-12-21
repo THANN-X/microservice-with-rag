@@ -10,7 +10,11 @@ import (
 )
 
 func (f *paymentFixture) webhook(status string) error {
-	f.gw.event = &gateway.WebhookEvent{ChargeID: testChargeID, OrderID: testOrderID, Status: status}
+	return f.webhookFor(testChargeID, status)
+}
+
+func (f *paymentFixture) webhookFor(chargeID, status string) error {
+	f.gw.event = &gateway.WebhookEvent{ChargeID: chargeID, OrderID: testOrderID, Status: status}
 	return f.svc.HandlePaymentWebhook(context.Background(), &dto.PaymentWebhookReq{Signature: "t=1,v1=sig", Payload: []byte("{}")})
 }
 
@@ -96,12 +100,72 @@ func TestWebhook_SaveFails_RollsBackAndAsksForRedelivery(t *testing.T) {
 	f.want(domain.OrderStatusPaid, domain.PaymentStatusSuccess, "ORDER_PAID")
 }
 
-func TestWebhook_FailedForAwaitingOrder_CancelsOrder(t *testing.T) {
+// บัตรถูกปฏิเสธ = จ่ายครั้งนี้ไม่ผ่าน ไม่ใช่ลูกค้าเลิกซื้อ → order ต้องรอจ่ายต่อ และห้ามคืน stock
+func TestWebhook_FailedForAwaitingOrder_KeepsOrderOpen(t *testing.T) {
 	f := newPaymentFixture(t, domain.OrderStatusAwaitingPayment, domain.PaymentStatusPending)
 	if err := f.webhook("FAILED"); err != nil {
 		t.Fatalf("HandlePaymentWebhook: %v", err)
 	}
-	f.want(domain.OrderStatusCancelled, domain.PaymentStatusFailed, "ORDER_CANCELLED")
+	f.want(domain.OrderStatusAwaitingPayment, domain.PaymentStatusFailed)
+}
+
+// บัตรใบแรกไม่ผ่าน → จ่าย order เดิมด้วยใบใหม่ → PAID
+func TestWebhook_DeclinedThenPaidWithAnotherCard_MarksPaid(t *testing.T) {
+	f := newPaymentFixture(t, domain.OrderStatusConfirmed, "")
+	if _, err := f.pay(); err != nil {
+		t.Fatalf("first attempt: %v", err)
+	}
+	if err := f.webhookFor("pi_new_1", "FAILED"); err != nil {
+		t.Fatalf("webhook for the declined card: %v", err)
+	}
+	f.want(domain.OrderStatusAwaitingPayment, domain.PaymentStatusFailed, "ORDER_AWAITING_PAYMENT")
+
+	// PaymentIntent ที่บัตรไม่ผ่านยังเปิดอยู่ที่ Stripe → ต้องปิดก่อนออกตัวใหม่
+	f.gw.chargeStatus = map[string]gateway.ChargeStatus{"pi_new_1": gateway.ChargeStatusOpen}
+	if _, err := f.pay(); err != nil {
+		t.Fatalf("second attempt: %v", err)
+	}
+	f.wantCancelledCharges("pi_new_1")
+	f.want(domain.OrderStatusAwaitingPayment, domain.PaymentStatusPending, "ORDER_AWAITING_PAYMENT")
+	if got := f.db.payment.FailedReason; got != "" {
+		t.Errorf("failed reason %q on the new attempt, want it cleared", got)
+	}
+
+	// payment_failed ของใบแรกถูกส่งซ้ำมาช้า → ต้องไม่ทำให้รอบใหม่กลายเป็น FAILED
+	if err := f.webhookFor("pi_new_1", "FAILED"); err != nil {
+		t.Fatalf("late webhook for the declined card: %v", err)
+	}
+	f.want(domain.OrderStatusAwaitingPayment, domain.PaymentStatusPending, "ORDER_AWAITING_PAYMENT")
+
+	if err := f.webhookFor("pi_new_2", "SUCCESS"); err != nil {
+		t.Fatalf("webhook for the second card: %v", err)
+	}
+	f.want(domain.OrderStatusPaid, domain.PaymentStatusSuccess, "ORDER_AWAITING_PAYMENT", "ORDER_PAID")
+}
+
+// บัตรไม่ผ่านแล้วจ่าย PaymentIntent เดิมสำเร็จ → payment ที่ SUCCESS ต้องไม่มีเหตุผลที่ล้มเหลวค้างอยู่
+func TestWebhook_SameChargeSucceedsAfterDecline_ClearsFailedReason(t *testing.T) {
+	f := newPaymentFixture(t, domain.OrderStatusAwaitingPayment, domain.PaymentStatusPending)
+	for _, status := range []string{"FAILED", "SUCCESS"} {
+		if err := f.webhook(status); err != nil {
+			t.Fatalf("webhook %s: %v", status, err)
+		}
+	}
+	f.want(domain.OrderStatusPaid, domain.PaymentStatusSuccess, "ORDER_PAID")
+	if got := f.db.payment.FailedReason; got != "" {
+		t.Errorf("failed reason %q on a successful payment, want it cleared", got)
+	}
+}
+
+// webhook มาสลับลำดับ: PaymentIntent เดียวกันจ่ายสำเร็จแล้ว แต่ payment_failed ของรอบก่อนเพิ่งมาถึง
+func TestWebhook_FailedArrivesAfterSuccess_StaysPaid(t *testing.T) {
+	f := newPaymentFixture(t, domain.OrderStatusAwaitingPayment, domain.PaymentStatusPending)
+	for _, status := range []string{"SUCCESS", "FAILED"} {
+		if err := f.webhook(status); err != nil {
+			t.Fatalf("webhook %s: %v", status, err)
+		}
+	}
+	f.want(domain.OrderStatusPaid, domain.PaymentStatusSuccess, "ORDER_PAID")
 }
 
 // payment_failed มาหลัง order ถูกยกเลิกไปแล้ว → ตอบ 200 ไม่ใช่ 500 วนไม่จบ

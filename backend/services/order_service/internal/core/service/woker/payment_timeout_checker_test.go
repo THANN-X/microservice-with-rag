@@ -233,6 +233,27 @@ func TestPaymentTimeout_OpenAtGateway_CancelsChargeThenOrder(t *testing.T) {
 	}
 }
 
+// บัตรถูกปฏิเสธแล้วลูกค้าหายไป → order ไม่ถูกยกเลิกตอนบัตรไม่ผ่าน ตรงนี้จึงเป็นที่เดียวที่คืน stock ให้
+func TestPaymentTimeout_DeclinedAndNeverRetried_CancelsOrder(t *testing.T) {
+	f := newPaymentTimeoutFixture(gateway.ChargeStatusOpen)
+	f.payments.byOrder[testOrderID].MarkFailed("gateway reported failure")
+
+	f.checker.checkExpired(context.Background())
+
+	if want := []string{testChargeID}; !equal(f.gw.cancelled, want) {
+		t.Errorf("cancelled charges %v, want %v", f.gw.cancelled, want)
+	}
+	if got := f.orderStatus(); got != domain.OrderStatusCancelled {
+		t.Errorf("order status %s, want CANCELLED", got)
+	}
+	if want := []string{"ORDER_CANCELLED"}; !equal(f.orders.events[testOrderID], want) {
+		t.Errorf("events %v, want %v", f.orders.events[testOrderID], want)
+	}
+	if got := f.payments.byOrder[testOrderID].FailedReason; got != "gateway reported failure" {
+		t.Errorf("failed reason %q, want the decline kept", got)
+	}
+}
+
 // ถาม Stripe ไม่ได้ (network/5xx) → ไม่รู้ว่าเงินเข้าหรือยัง ต้องไม่แตะ order
 // รอบถัดไป Stripe กลับมา → order ถูกหยิบมาทำอีกครั้งและจบตามสถานะจริง
 func TestPaymentTimeout_GatewayError_LeavesOrderAndRetriesNextTick(t *testing.T) {

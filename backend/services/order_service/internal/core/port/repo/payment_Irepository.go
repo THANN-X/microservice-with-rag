@@ -22,7 +22,7 @@ type PaymentRepository interface {
 	// WHY? — webhook callback จาก gateway มีแค่ chargeID, ไม่มี orderID
 	FindByGatewayChargeID(ctx context.Context, chargeID string) (*domain.Payment, error)
 
-	// UpdateStatus อัปเดตเฉพาะ fields ที่เปลี่ยนตาม status (status, charge_id, paid_at, failed_reason)
+	// UpdateStatus อัปเดตเฉพาะ fields ที่เปลี่ยนตาม status (status, charge_id, payment_method, paid_at, failed_reason)
 	UpdateStatus(ctx context.Context, payment *domain.Payment) error
 
 	// FindRefundPending คืน payment ที่รอคืนเงิน เรียงจากรอนานสุด (ใช้โดย RefundWorker)

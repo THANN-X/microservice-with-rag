@@ -252,7 +252,8 @@ stateDiagram-v2
     CONFIRMED --> AWAITING_PAYMENT: async payment, QR issued
     CONFIRMED --> PAID: charge succeeded
     AWAITING_PAYMENT --> PAID: webhook confirms payment
-    AWAITING_PAYMENT --> CANCELLED: payment failed
+    AWAITING_PAYMENT --> AWAITING_PAYMENT: card declined, customer can try again
+    AWAITING_PAYMENT --> CANCELLED: not paid within 30 minutes
     CONFIRMED --> CANCELLED: cancelled by user or admin
     PAID --> CANCELLED: cancelled after refund
     PAID --> COMPLETED: fulfilment (not implemented yet)
