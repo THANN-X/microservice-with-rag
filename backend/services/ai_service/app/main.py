@@ -16,6 +16,7 @@ from qdrant_client import AsyncQdrantClient
 
 from app.adapter.embedding.sentence_transformer import SentenceTransformerEmbedding
 from app.adapter.grpc.chat_grpc_server import serve_grpc
+from app.adapter.messaging.dead_letter import KafkaDeadLetterPublisher
 from app.adapter.messaging.kafka_consumer import ProductEventConsumer
 from app.adapter.repository.qdrant_store import QdrantVectorStore
 from app.config import settings
@@ -57,9 +58,11 @@ async def main():
 
     # --- Kafka Consumer ---
     loop = asyncio.get_running_loop()
+    dlq = KafkaDeadLetterPublisher(settings.KAFKA_BROKERS)
     kafka_consumer = ProductEventConsumer(
         vector_store=vector_store,
         embedding=embedding,
+        dlq=dlq,
     )
     kafka_consumer.start(loop)
 
@@ -96,6 +99,7 @@ async def main():
     # Cleanup
     logger.info("Shutting down...")
     kafka_consumer.stop()
+    dlq.close()
     await grpc_server.stop(grace=5)
     http_server.should_exit = True
     await http_task

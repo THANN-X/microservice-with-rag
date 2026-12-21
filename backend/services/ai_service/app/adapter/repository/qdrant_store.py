@@ -62,12 +62,16 @@ class QdrantVectorStore(VectorStorePort):
             "description": product.description,
             "categories": product.categories,
             "min_price": product.min_price(),
+            # WHY ต้องเก็บครบทุก field ของ VariantInfo? consumer อ่าน payload นี้กลับมาแก้แล้วเขียนทับทุก event
+            #     field ที่ไม่ได้เก็บจะถูกรีเซ็ตเป็นค่า default ทุกรอบ (เดิม is_active ของ variant หายแบบนี้)
             "variants": [
                 {
                     "variant_id": v.variant_id,
+                    "sku": v.sku,
                     "name": v.name,
                     "price": v.price,
                     "stock": v.stock,
+                    "is_active": v.is_active,
                     "attributes": v.attributes,
                 }
                 for v in product.variants
@@ -120,38 +124,41 @@ class QdrantVectorStore(VectorStorePort):
         return products
 
     async def get_product(self, product_id: int) -> ProductDocument | None:
-        try:
-            results = await self._client.retrieve(
-                collection_name=self._collection,
-                ids=[product_id],
-                with_payload=True,
-                with_vectors=False,
-            )
-            if not results:
-                return None
+        """คืน None เฉพาะเมื่อไม่มีสินค้านี้ใน collection จริงๆ — error อื่นโยนออกไปให้ผู้เรียกตัดสินใจ
 
-            payload = results[0].payload or {}
-            variants = []
-            for v in payload.get("variants", []):
-                variants.append(
-                    VariantInfo(
-                        variant_id=v.get("variant_id", 0),
-                        sku=v.get("sku", ""),
-                        name=v.get("name", ""),
-                        price=v.get("price", 0.0),
-                        stock=v.get("stock", 0),
-                        attributes=v.get("attributes", {}),
-                    )
-                )
-
-            return ProductDocument(
-                product_id=payload.get("product_id", product_id),
-                name=payload.get("name", ""),
-                description=payload.get("description", ""),
-                categories=payload.get("categories", []),
-                variants=variants,
-                is_active=payload.get("is_active", True),
-            )
-        except Exception:
-            logger.exception("Error getting product %d from Qdrant", product_id)
+        WHY ห้ามกลืน error เป็น None? consumer จะเข้าใจว่า "ยังไม่มีสินค้า" แล้วสร้าง document ใหม่
+        ที่มีแค่ชื่อกับคำอธิบายไปเขียนทับของเดิม → variant, ราคา, category หายทั้งก้อนตอน Qdrant สะดุด
+        """
+        results = await self._client.retrieve(
+            collection_name=self._collection,
+            ids=[product_id],
+            with_payload=True,
+            with_vectors=False,
+        )
+        if not results:
             return None
+
+        payload = results[0].payload or {}
+        variants = []
+        for v in payload.get("variants", []):
+            variants.append(
+                VariantInfo(
+                    variant_id=v.get("variant_id", 0),
+                    sku=v.get("sku", ""),
+                    name=v.get("name", ""),
+                    price=v.get("price", 0.0),
+                    stock=v.get("stock", 0),
+                    # point ที่เขียนก่อนมี field นี้ไม่มีคีย์ → ถือว่า active ตามค่า default ของ VariantInfo
+                    is_active=v.get("is_active", True),
+                    attributes=v.get("attributes", {}),
+                )
+            )
+
+        return ProductDocument(
+            product_id=payload.get("product_id", product_id),
+            name=payload.get("name", ""),
+            description=payload.get("description", ""),
+            categories=payload.get("categories", []),
+            variants=variants,
+            is_active=payload.get("is_active", True),
+        )
