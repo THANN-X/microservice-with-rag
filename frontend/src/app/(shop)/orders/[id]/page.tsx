@@ -2,8 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { orderService } from "@/lib/services";
-import { ApiError } from "@/lib/api";
+import { orderService, isPaymentAlreadyReceived } from "@/lib/services";
 import { shopOrderStatus } from "@/lib/order-status";
 import { useAuth } from "@/context/auth-context";
 import type { Order, OrderStatus } from "@/lib/types";
@@ -15,10 +14,6 @@ import Link from "next/link";
 const PENDING_STATUSES: OrderStatus[] = ["PENDING", "CONFIRMED", "AWAITING_PAYMENT"];
 const POLL_INTERVAL_MS = 4000;
 const MAX_POLL_ERRORS = 3;
-
-// ข้อความที่ order_service ตอบ (409) เมื่อ Stripe ได้รับเงินแล้วแต่ webhook ยังมาไม่ถึง
-// ไม่มี error code ให้เช็ค → ถ้า backend เปลี่ยนข้อความ จะตกไปใช้ข้อความกลางด้านล่างแทน
-const PAYMENT_RECEIVED_MESSAGE = "already been received";
 
 export default function OrderDetailPage() {
   const { id } = useParams();
@@ -111,7 +106,7 @@ export default function OrderDetailPage() {
         setOrder((prev) => prev && prev.status === "CONFIRMED" ? { ...prev, status: "AWAITING_PAYMENT" } : prev);
       } else setRepayError("ไม่ได้รับ QR Code กรุณาลองใหม่");
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409 && e.message.includes(PAYMENT_RECEIVED_MESSAGE)) {
+      if (isPaymentAlreadyReceived(e)) {
         setPaymentReceived(true);
       } else {
         setRepayError("ไม่สามารถโหลด QR Code ได้ กรุณาลองใหม่");

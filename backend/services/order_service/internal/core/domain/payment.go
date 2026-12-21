@@ -64,6 +64,7 @@ func (p *Payment) MarkSuccess(chargeID string) {
 	p.Status = PaymentStatusSuccess
 	p.GatewayChargeID = chargeID // บันทึก charge ID สำหรับ refund ในอนาคต
 	p.PaidAt = &now
+	p.FailedReason = "" // รอบก่อนอาจไม่ผ่าน แต่ตอนนี้จ่ายสำเร็จแล้ว
 	p.UpdatedAt = now
 }
 

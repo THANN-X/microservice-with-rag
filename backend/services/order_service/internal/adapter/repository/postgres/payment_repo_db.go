@@ -95,6 +95,7 @@ func (r *paymentRepository) UpdateStatus(ctx context.Context, payment *domain.Pa
 		Updates(map[string]interface{}{
 			"status":            string(payment.Status),
 			"gateway_charge_id": payment.GatewayChargeID,
+			"payment_method":    payment.PaymentMethod, // เปลี่ยนได้ เช่น บัตรไม่ผ่านแล้วมาจ่าย PromptPay
 			"paid_at":           payment.PaidAt,
 			"failed_reason":     payment.FailedReason,
 			"updated_at":        payment.UpdatedAt,
