@@ -30,5 +30,8 @@ class VectorStorePort(ABC):
 
     @abstractmethod
     async def get_product(self, product_id: int) -> ProductDocument | None:
-        """Retrieve a product's full payload from the vector store."""
+        """Retrieve a product's full payload from the vector store.
+
+        Returns None only when the product does not exist; storage errors must be raised.
+        """
         ...

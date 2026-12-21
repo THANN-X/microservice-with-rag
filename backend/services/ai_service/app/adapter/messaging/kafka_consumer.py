@@ -1,12 +1,16 @@
 """Kafka consumer adapter — consumes product events and indexes into vector store."""
 
 import asyncio
+import enum
 import json
 import logging
 import threading
+from collections.abc import Callable
 
-from confluent_kafka import Consumer, KafkaError
+from confluent_kafka import Consumer, KafkaError, KafkaException, TopicPartition
 
+from app.adapter.messaging.dead_letter import DeadLetterPublisher, dead_letter_topic
+from app.adapter.messaging.retry import PermanentError, RetryPolicy
 from app.config import settings
 from app.core.domain.models import ProductDocument, VariantInfo
 from app.core.port.embedding_port import EmbeddingPort
@@ -14,72 +18,58 @@ from app.core.port.vector_store_port import VectorStorePort
 
 logger = logging.getLogger(__name__)
 
+# ชื่อที่บันทึกลง header dlq-consumer — ตั้งแบบเดียวกับฝั่ง Go ("catalog", "order", ...)
+CONSUMER_NAME = "ai"
+
+# รอก่อนลองเขียน DLQ ใหม่ 1s → 2s → ... → 30s เหมือน backoff ตอน Kafka ล่มของฝั่ง Go
+DLQ_RETRY_INITIAL = 1.0
+DLQ_RETRY_MAX = 30.0
+
+# เพดานเวลาต่อ call ไป Qdrant (วินาที) — ใช้แทน AttemptTimeout ของฝั่ง Go
+QDRANT_READ_TIMEOUT = 5.0
+QDRANT_WRITE_TIMEOUT = 10.0
+
+
+class _Outcome(enum.Enum):
+    DONE = "done"  # สำเร็จ หรือเข้า DLQ แล้ว → commit ได้
+    STOPPED = "stopped"  # สั่งปิดระหว่างรอ retry → ห้าม commit
+    DLQ_FAILED = "dlq_failed"  # เขียน DLQ ไม่ได้ → ห้าม commit และต้องอ่าน message นี้ใหม่
+
 
 class ProductEventConsumer:
-    """Consumes product.events from Kafka and keeps the vector store in sync."""
+    """Consumes product.events from Kafka and keeps the vector store in sync.
+
+    ลำดับเมื่อ handler โยน error (เหมือน backend/pkg/messaging/consumer.go):
+      1. error ชั่วคราว → retry ตาม RetryPolicy (0.5s → 1s → 2s)
+      2. PermanentError หรือ retry ครบแล้ว → ส่งเข้า product.events.dlq แล้ว commit ไปต่อ
+      3. เขียน DLQ ไม่ได้ → ไม่ commit + seek กลับไปที่ offset เดิม → poll รอบหน้าได้ message เดิม
+
+    WHY ห้ามแค่ log แล้วไปต่อ (แบบเดิม)?
+      - commit(msg) บันทึก offset+1 ของทั้ง partition — commit message ถัดไปเท่ากับนับว่าตัวที่พังทำเสร็จแล้ว
+      - ต่อให้ยังไม่ commit ตำแหน่งอ่านใน memory ก็ขยับไปแล้ว message ที่พังไม่กลับมาจนกว่าจะ restart
+      → สินค้าตัวนั้นไม่เข้า vector store เลยโดยไม่มีใครรู้
+    """
 
     def __init__(
         self,
         vector_store: VectorStorePort,
         embedding: EmbeddingPort,
+        dlq: DeadLetterPublisher,
+        policy: RetryPolicy = RetryPolicy(),
+        consumer_factory: Callable[[dict], Consumer] = Consumer,
+        sleep: Callable[[float], bool] | None = None,
     ):
         self._vector_store = vector_store
         self._embedding = embedding
-        self._running = False
+        self._dlq = dlq
+        self._policy = policy
+        self._consumer_factory = consumer_factory
+        self._stop_event = threading.Event()
+        # sleep คืน True เมื่อถูกสั่งปิดระหว่างรอ — test ส่งตัวที่ไม่รอจริงเข้ามาแทน
+        self._sleep = sleep or self._stop_event.wait
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
-
-    def start(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop = loop
-        self._running = True
-        self._thread = threading.Thread(target=self._consume_loop, daemon=True)
-        self._thread.start()
-        logger.info("Kafka consumer started for topic: %s", settings.KAFKA_TOPIC)
-
-    def stop(self) -> None:
-        self._running = False
-        if self._thread:
-            self._thread.join(timeout=10)
-
-    def _consume_loop(self) -> None:
-        consumer = Consumer(
-            {
-                "bootstrap.servers": settings.KAFKA_BROKERS,
-                "group.id": settings.KAFKA_GROUP_ID,
-                "auto.offset.reset": "earliest",
-                "enable.auto.commit": False,
-            }
-        )
-        consumer.subscribe([settings.KAFKA_TOPIC])
-
-        try:
-            while self._running:
-                msg = consumer.poll(timeout=1.0)
-                if msg is None:
-                    continue
-                if msg.error():
-                    if msg.error().code() == KafkaError._PARTITION_EOF:
-                        continue
-                    logger.error("Kafka error: %s", msg.error())
-                    continue
-
-                try:
-                    self._handle_message(msg)
-                    consumer.commit(msg, asynchronous=False)
-                except Exception:
-                    logger.exception("Error handling Kafka message")
-        finally:
-            consumer.close()
-
-    def _handle_message(self, msg) -> None:
-        # Read event type from header or body
-        event_type = self._extract_event_type(msg)
-        if not event_type:
-            return
-
-        body = json.loads(msg.value().decode("utf-8"))
-
-        handler_map = {
+        self._handlers: dict[str, Callable[[dict], None]] = {
             "PRODUCT_CREATED": self._handle_product_created,
             "PRODUCT_INFO_UPDATED": self._handle_product_info_updated,
             "PRODUCT_VARIANT_ADDED": self._handle_variant_added,
@@ -92,38 +82,195 @@ class ProductEventConsumer:
             "PRODUCT_CATEGORIES_UPDATED": self._handle_product_categories_updated,
         }
 
-        handler = handler_map.get(event_type)
+    def start(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._consume_loop, daemon=True)
+        self._thread.start()
+        logger.info("Kafka consumer started for topic: %s", settings.KAFKA_TOPIC)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread:
+            self._thread.join(timeout=10)
+
+    def _consume_loop(self) -> None:
+        consumer = self._consumer_factory(
+            {
+                "bootstrap.servers": settings.KAFKA_BROKERS,
+                "group.id": settings.KAFKA_GROUP_ID,
+                "auto.offset.reset": "earliest",
+                "enable.auto.commit": False,
+            }
+        )
+        consumer.subscribe([settings.KAFKA_TOPIC])
+
+        dlq_wait = DLQ_RETRY_INITIAL
+        try:
+            while not self._stop_event.is_set():
+                msg = consumer.poll(timeout=1.0)
+                if msg is None:
+                    continue
+                if msg.error():
+                    if msg.error().code() == KafkaError._PARTITION_EOF:
+                        continue
+                    logger.error("Kafka error: %s", msg.error())
+                    continue
+
+                outcome = self._process(msg)
+                if outcome is _Outcome.STOPPED:
+                    # ไม่ commit → start รอบหน้า (หรือเจ้าของ partition คนใหม่) เริ่มที่ message นี้
+                    break
+                if outcome is _Outcome.DLQ_FAILED:
+                    self._rewind(consumer, msg)
+                    if self._sleep(dlq_wait):
+                        break
+                    dlq_wait = min(dlq_wait * 2, DLQ_RETRY_MAX)
+                    continue
+
+                dlq_wait = DLQ_RETRY_INITIAL
+                self._commit(consumer, msg)
+        finally:
+            consumer.close()
+
+    def _process(self, msg) -> _Outcome:
+        max_attempts = max(self._policy.max_attempts, 1)
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                self._handle_message(msg)
+                return _Outcome.DONE
+            except Exception as e:
+                err = e
+            if isinstance(err, PermanentError) or attempts >= max_attempts:
+                break
+
+            wait = self._policy.backoff(attempts)
+            logger.warning(
+                "%s: handle failed, retrying in %.1fs (attempt %d/%d) topic=%s partition=%d offset=%d: %s",
+                CONSUMER_NAME,
+                wait,
+                attempts,
+                max_attempts,
+                msg.topic(),
+                msg.partition(),
+                msg.offset(),
+                err,
+            )
+            if self._sleep(wait):
+                return _Outcome.STOPPED
+
+        logger.error(
+            "%s: giving up after %d attempt(s), sending to %s topic=%s partition=%d offset=%d: %s",
+            CONSUMER_NAME,
+            attempts,
+            dead_letter_topic(msg.topic()),
+            msg.topic(),
+            msg.partition(),
+            msg.offset(),
+            err,
+            # PermanentError มีข้อความบอกสาเหตุครบแล้ว traceback ยาวๆ ช่วยเฉพาะ error ที่ไม่คาดคิด
+            exc_info=None if isinstance(err, PermanentError) else err,
+        )
+        try:
+            self._dlq.publish(CONSUMER_NAME, msg, err, attempts)
+        except Exception:
+            logger.exception(
+                "%s: publish to %s failed, will re-read topic=%s partition=%d offset=%d",
+                CONSUMER_NAME,
+                dead_letter_topic(msg.topic()),
+                msg.topic(),
+                msg.partition(),
+                msg.offset(),
+            )
+            return _Outcome.DLQ_FAILED
+        return _Outcome.DONE
+
+    def _rewind(self, consumer, msg) -> None:
+        """ย้ายตำแหน่งอ่านกลับไปที่ message นี้ — poll รอบหน้าจะได้ตัวเดิม ไม่ใช่ตัวถัดไป"""
+        try:
+            consumer.seek(TopicPartition(msg.topic(), msg.partition(), msg.offset()))
+        except KafkaException as e:
+            # partition ถูกย้ายไปตอน rebalance — offset นี้ยังไม่ถูก commit เจ้าของใหม่เริ่มที่ตัวนี้เองอยู่แล้ว
+            logger.warning(
+                "seek back to partition=%d offset=%d failed: %s", msg.partition(), msg.offset(), e
+            )
+
+    def _commit(self, consumer, msg) -> None:
+        try:
+            consumer.commit(msg, asynchronous=False)
+        except KafkaException as e:
+            # message ทำเสร็จแล้ว commit ไม่ติดแค่ทำให้อาจได้ซ้ำหลัง restart — upsert ทำซ้ำได้ไม่เสียหาย
+            # WHY ไม่ปล่อยให้หลุดออกไป? exception นอก loop ฆ่า thread นี้ทิ้ง consumer เงียบไปทั้งตัว
+            logger.warning("commit offset %d failed: %s", msg.offset(), e)
+
+    def _handle_message(self, msg) -> None:
+        # header มาก่อน: event ที่ไม่สนใจข้ามได้เลยโดยไม่ต้อง parse body
+        event_type = self._header_event_type(msg)
+        if event_type and event_type not in self._handlers:
+            logger.debug("Ignoring event type: %s", event_type)
+            return
+
+        try:
+            body = json.loads(msg.value().decode("utf-8"))
+        except (ValueError, AttributeError) as e:
+            # ValueError ครอบ JSONDecodeError + UnicodeDecodeError, AttributeError = value เป็น None
+            raise PermanentError(f"invalid JSON payload: {e}") from e
+        if not isinstance(body, dict):
+            raise PermanentError(f"payload is {type(body).__name__}, expected JSON object")
+
+        event_type = event_type or body.get("event_type")
+        if not event_type:
+            raise PermanentError("missing event type (no EventType header or event_type field)")
+
+        handler = self._handlers.get(event_type)
         if handler:
             logger.info("Processing event: %s", event_type)
             handler(body)
         else:
             logger.debug("Ignoring event type: %s", event_type)
 
-    def _extract_event_type(self, msg) -> str | None:
-        # Try Kafka header first
-        headers = msg.headers() or []
-        for key, value in headers:
+    @staticmethod
+    def _header_event_type(msg) -> str | None:
+        for key, value in msg.headers() or []:
             if key == "EventType" and value:
                 return value.decode("utf-8")
+        return None
 
-        # Fallback: peek JSON body
+    def _run_on_loop(self, coro, timeout: float):
+        """รัน coroutine บน event loop หลักแล้วรอผล — หมดเวลาแล้วต้อง cancel ทิ้งเสมอ
+
+        WHY ต้อง cancel? ถ้าปล่อยไว้มันยังวิ่งต่อเบื้องหลัง ระหว่างนั้น retry หรือ event ถัดไปของสินค้าเดียวกัน
+            เขียนข้อมูลใหม่ลงไปแล้ว ตัวเก่าที่เพิ่งเสร็จทีหลังจะเขียนทับด้วยข้อมูลเก่า
+        NOTE: cancel ได้แค่ฝั่งเรา request ที่ถึง Qdrant ไปแล้วยังทำงานต่อได้ — ลดโอกาส ไม่ได้กันได้ 100%
+        """
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         try:
-            body = json.loads(msg.value().decode("utf-8"))
-            return body.get("event_type")
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            return None
+            return future.result(timeout=timeout)
+        except TimeoutError as e:
+            future.cancel()
+            # WHY สร้างใหม่? TimeoutError เดิมไม่มีข้อความ → log และ header dlq-error จะว่างเปล่า
+            raise TimeoutError(f"Qdrant call timed out after {timeout:g}s") from e
 
     def _get_product_sync(self, product_id: int) -> ProductDocument | None:
-        if not self._loop:
-            return None
-        future = asyncio.run_coroutine_threadsafe(
-            self._vector_store.get_product(product_id), self._loop
+        """None = ไม่มีสินค้านี้จริงๆ, error/timeout ของ Qdrant โยนออกไปให้ retry"""
+        return self._run_on_loop(self._vector_store.get_product(product_id), QDRANT_READ_TIMEOUT)
+
+    def _require_product(self, product_id: int, event: str) -> ProductDocument:
+        product = self._get_product_sync(product_id)
+        if not product:
+            raise PermanentError(f"{event}: product {product_id} not found in vector store")
+        return product
+
+    @staticmethod
+    def _require_variant(product: ProductDocument, variant_id: int, event: str) -> VariantInfo:
+        for v in product.variants:
+            if v.variant_id == variant_id:
+                return v
+        raise PermanentError(
+            f"{event}: variant {variant_id} not found on product {product.product_id}"
         )
-        try:
-            return future.result(timeout=5.0)
-        except Exception:
-            logger.exception("Timeout or error getting product %s", product_id)
-            return None
 
     def _handle_product_created(self, body: dict) -> None:
         self._handle_product_upsert(body)
@@ -134,8 +281,7 @@ class ProductEventConsumer:
     def _handle_product_upsert(self, body: dict) -> None:
         product_id = body.get("product_id") or body.get("ProductID")
         if not product_id:
-            logger.warning("Product upsert event payload missing product ID")
-            return
+            raise PermanentError("product upsert event payload missing product ID")
 
         name = body.get("name") or body.get("Name") or ""
         description = body.get("description") or body.get("Description") or ""
@@ -156,13 +302,9 @@ class ProductEventConsumer:
         product_id = body.get("product_id") or body.get("ProductID")
         variant_id = body.get("variant_id") or body.get("VariantID")
         if not product_id or not variant_id:
-            logger.warning("PRODUCT_VARIANT_ADDED payload missing product_id or variant_id")
-            return
+            raise PermanentError("PRODUCT_VARIANT_ADDED payload missing product_id or variant_id")
 
-        product = self._get_product_sync(product_id)
-        if not product:
-            logger.warning("Product %s not found in vector store to add variant", product_id)
-            return
+        product = self._require_product(product_id, "PRODUCT_VARIANT_ADDED")
 
         attrs = {}
         for attr in body.get("attributes", []):
@@ -194,8 +336,7 @@ class ProductEventConsumer:
         variant_id = body.get("variant_id") or body.get("VariantID")
         new_price = body.get("new_price") or body.get("NewPrice") or 0.0
         if not product_id or not variant_id:
-            logger.warning("PRODUCT_PRICE_CHANGED payload missing product_id or variant_id")
-            return
+            raise PermanentError("PRODUCT_PRICE_CHANGED payload missing product_id or variant_id")
 
         logger.info(
             "Price changed for product %s variant %s: %s -> %s",
@@ -205,65 +346,41 @@ class ProductEventConsumer:
             new_price,
         )
 
-        product = self._get_product_sync(product_id)
-        if not product:
-            return
-
-        updated = False
-        for v in product.variants:
-            if v.variant_id == variant_id:
-                v.price = float(new_price)
-                updated = True
-                break
-
-        if updated:
-            self._embed_and_upsert(product)
+        product = self._require_product(product_id, "PRODUCT_PRICE_CHANGED")
+        self._require_variant(product, variant_id, "PRODUCT_PRICE_CHANGED").price = float(new_price)
+        self._embed_and_upsert(product)
 
     def _handle_product_deleted(self, body: dict) -> None:
         product_id = body.get("product_id") or body.get("ProductID")
         if not product_id:
-            return
-        if self._loop:
-            future = asyncio.run_coroutine_threadsafe(
-                self._vector_store.delete_product(product_id), self._loop
-            )
-            try:
-                future.result(timeout=10.0)
-            except Exception:
-                logger.exception("Failed to delete product %s", product_id)
-                raise
+            raise PermanentError("PRODUCT_DELETED payload missing product_id")
+        try:
+            self._run_on_loop(self._vector_store.delete_product(product_id), QDRANT_WRITE_TIMEOUT)
+        except Exception:
+            logger.exception("Failed to delete product %s", product_id)
+            raise
 
     def _handle_stock_adjusted(self, body: dict) -> None:
         product_id = body.get("product_id") or body.get("ProductID")
         variant_id = body.get("variant_id") or body.get("VariantID")
-        new_stock = body.get("new_stock") or body.get("NewStock")
+        # WHY ไม่ใช้ `or` แบบ field อื่น? stock 0 (ของหมด) เป็น falsy จะถูกมองว่าไม่มีค่า
+        new_stock = body.get("new_stock", body.get("NewStock"))
         if not product_id or not variant_id or new_stock is None:
-            logger.warning(
+            raise PermanentError(
                 "STOCK_ADJUSTED/UPDATED payload missing product_id, variant_id or new_stock"
             )
-            return
 
         logger.info(
             "Stock adjusted/updated for product %s variant %s: %s -> %s",
             product_id,
             variant_id,
-            body.get("old_stock") or body.get("OldStock"),
+            body.get("old_stock", body.get("OldStock")),
             new_stock,
         )
 
-        product = self._get_product_sync(product_id)
-        if not product:
-            return
-
-        updated = False
-        for v in product.variants:
-            if v.variant_id == variant_id:
-                v.stock = int(new_stock)
-                updated = True
-                break
-
-        if updated:
-            self._embed_and_upsert(product)
+        product = self._require_product(product_id, "STOCK_ADJUSTED/UPDATED")
+        self._require_variant(product, variant_id, "STOCK_ADJUSTED/UPDATED").stock = int(new_stock)
+        self._embed_and_upsert(product)
 
     def _handle_product_active_changed(self, body: dict) -> None:
         product_id = body.get("product_id") or body.get("ProductID")
@@ -272,12 +389,9 @@ class ProductEventConsumer:
             is_active = body.get("IsActive", True)
 
         if not product_id:
-            return
+            raise PermanentError("PRODUCT_ACTIVE_CHANGED payload missing product_id")
 
-        product = self._get_product_sync(product_id)
-        if not product:
-            return
-
+        product = self._require_product(product_id, "PRODUCT_ACTIVE_CHANGED")
         product.is_active = bool(is_active)
         self._embed_and_upsert(product)
 
@@ -289,31 +403,23 @@ class ProductEventConsumer:
             is_active = body.get("IsActive", True)
 
         if not product_id or not variant_id:
-            return
+            raise PermanentError(
+                "PRODUCT_VARIANT_ACTIVE_CHANGED payload missing product_id or variant_id"
+            )
 
-        product = self._get_product_sync(product_id)
-        if not product:
-            return
-
-        updated = False
-        for v in product.variants:
-            if v.variant_id == variant_id:
-                v.is_active = bool(is_active)
-                updated = True
-                break
-
-        if updated:
-            self._embed_and_upsert(product)
+        product = self._require_product(product_id, "PRODUCT_VARIANT_ACTIVE_CHANGED")
+        self._require_variant(
+            product, variant_id, "PRODUCT_VARIANT_ACTIVE_CHANGED"
+        ).is_active = bool(is_active)
+        self._embed_and_upsert(product)
 
     def _handle_product_categories_updated(self, body: dict) -> None:
         product_id = body.get("product_id") or body.get("ProductID")
         categories_data = body.get("categories") or body.get("Categories", [])
         if not product_id:
-            return
+            raise PermanentError("PRODUCT_CATEGORIES_UPDATED payload missing product_id")
 
-        product = self._get_product_sync(product_id)
-        if not product:
-            return
+        product = self._require_product(product_id, "PRODUCT_CATEGORIES_UPDATED")
 
         categories = []
         for cat in categories_data:
@@ -328,12 +434,10 @@ class ProductEventConsumer:
     def _embed_and_upsert(self, product: ProductDocument) -> None:
         text = product.to_embedding_text()
         embedding = self._embedding.embed(text)
-        if self._loop:
-            future = asyncio.run_coroutine_threadsafe(
-                self._vector_store.upsert_product(product, embedding), self._loop
+        try:
+            self._run_on_loop(
+                self._vector_store.upsert_product(product, embedding), QDRANT_WRITE_TIMEOUT
             )
-            try:
-                future.result(timeout=10.0)
-            except Exception:
-                logger.exception("Failed to upsert product %s", product.product_id)
-                raise
+        except Exception:
+            logger.exception("Failed to upsert product %s", product.product_id)
+            raise
