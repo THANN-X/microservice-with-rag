@@ -6,7 +6,7 @@ import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import AsyncGenerator
+from typing import AsyncGenerator, AsyncIterator, TypeVar
 
 from google.api_core.exceptions import ResourceExhausted
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -24,6 +24,8 @@ from app.core.port.vector_store_port import VectorStorePort
 from app.core.service.daily_cap import DailyCap
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 SYSTEM_TEMPLATE = (
     "คุณเป็นผู้ช่วย AI ของร้านค้าออนไลน์ 'อนันตา' "
@@ -95,6 +97,25 @@ QUOTA_MESSAGE = (
     "ถ้ายังไม่ได้ แสดงว่าโควตาทดลองของวันนี้หมดแล้ว กลับมาใหม่พรุ่งนี้ได้เลยค่ะ"
 )
 TRUNCATED_NOTICE = "คำตอบยาวเกินกำหนดจึงแสดงได้ไม่ครบ ลองถามให้เจาะจงขึ้น หรือถามทีละเรื่องนะคะ"
+
+# ปิด retry ของ google-api-core ซึ่งเป็นค่าเริ่มต้นที่ซ่อนอยู่ใต้ LangChain
+# เจอ 503 แล้วมันยิงซ้ำเงียบๆ (log แค่ระดับ DEBUG) ได้นาน 10 นาที แชทจึงค้างและโควตาต่อนาทีหมดไปด้วย
+# max_retries กับ timeout ของ ChatGoogleGenerativeAI แก้ไม่ได้ เพราะรุ่น 2.0.7 ไม่ได้เอาไปใช้กับโมเดลแชท
+# ที่เหลือคือ retry ของ LangChain ซึ่งยิงรวมไม่เกิน 2 ครั้งและ log WARNING ก่อนยิงซ้ำ
+NO_HIDDEN_RETRY = {"retry": None}
+
+
+async def _with_idle_timeout(stream: AsyncIterator[T], seconds: float) -> AsyncIterator[T]:
+    """ส่งต่อทุกชิ้นจาก stream แต่โยน TimeoutError ถ้าต้องรอชิ้นถัดไป (รวมชิ้นแรก) นานเกินกำหนด"""
+    while True:
+        try:
+            async with asyncio.timeout(seconds):
+                item = await stream.__anext__()
+        except StopAsyncIteration:
+            return
+        except TimeoutError as e:
+            raise TimeoutError(f"Gemini sent nothing for {seconds:g}s") from e
+        yield item
 
 
 @dataclass
@@ -183,7 +204,7 @@ class ChatService:
         )
 
         # RAG chain: prompt -> LLM -> parse output
-        self._chain = self._prompt | self._llm
+        self._chain = self._prompt | self._llm.bind(**NO_HIDDEN_RETRY)
 
         # Contextualize query prompt
         self._contextualize_prompt = ChatPromptTemplate.from_messages(
@@ -193,7 +214,9 @@ class ChatService:
                 ("human", "{question}"),
             ]
         )
-        self._contextualize_chain = self._contextualize_prompt | self._rewriter_llm
+        self._contextualize_chain = self._contextualize_prompt | self._rewriter_llm.bind(
+            **NO_HIDDEN_RETRY
+        )
 
         # In-memory conversation history per session (เรียงจากตัวที่ไม่ได้ใช้นานสุด -> ตัวล่าสุด)
         self._history: OrderedDict[str, _Session] = OrderedDict()
@@ -240,17 +263,19 @@ class ChatService:
         return None
 
     async def _rewrite_query(self, message: str, chat_history: list) -> tuple[str, bool]:
-        """คืน (คำที่ใช้ค้น, เป็นคำถามต่อเนื่องไหม) ถ้าทำไม่สำเร็จใช้คำถามเดิม"""
-        response = await self._contextualize_chain.ainvoke(
-            {"chat_history": chat_history[-REWRITE_HISTORY_MSGS:], "question": message}
-        )
+        """คืน (คำที่ใช้ค้น, ต้องพกสินค้าของเทิร์นก่อนไปด้วยไหม)"""
+        async with asyncio.timeout(settings.CHAT_REWRITE_TIMEOUT_SECONDS):
+            response = await self._contextualize_chain.ainvoke(
+                {"chat_history": chat_history[-REWRITE_HISTORY_MSGS:], "question": message}
+            )
         usage = _GeminiUsage("rewrite")
         usage.add(response)
         usage.log()
 
         # query ที่ถูกตัดกลางประโยคอาจเหลือแต่เงื่อนไขครึ่งเดียว ค้นด้วยคำถามเดิมดีกว่า
+        # และถือว่าไม่รู้ว่าถามต่อหรือเปล่า เหมือนตอนเรียกไม่สำเร็จใน chat()
         if usage.truncated:
-            return message, False
+            return message, True
         return self._parse_rewrite(response.content, message)
 
     async def chat(self, request: ChatRequest) -> AsyncGenerator[ChatResponseChunk, None]:
@@ -274,16 +299,22 @@ class ChatService:
         chat_history = self._session_history(request.session_id)
         session = self._history[request.session_id]
         search_query = request.message
-        is_follow_up = False
+        keep_previous = False
 
         if chat_history:
             try:
-                search_query, is_follow_up = await self._rewrite_query(
+                search_query, keep_previous = await self._rewrite_query(
                     request.message, chat_history
                 )
-                logger.info("Contextualized query (follow_up=%s): %s", is_follow_up, search_query)
+                logger.info(
+                    "Contextualized query (keep_previous=%s): %s", keep_previous, search_query
+                )
             except Exception:
                 logger.exception("Error contextualizing query")
+                # ไม่รู้ว่าถามต่อเรื่องเดิมหรือเปลี่ยนเรื่อง จึงพกสินค้าเดิมไปด้วย
+                # ไม่งั้น "รุ่นไหนถูกที่สุด" จะค้นได้แต่ของหมวดอื่น แล้วตอบว่าร้านไม่มีของที่เพิ่งแนะนำ
+                # ถ้าที่จริงเปลี่ยนเรื่อง ผลค้นหาของเรื่องใหม่ก็ยังอยู่ครบ แค่มีของเก่าต่อท้าย
+                keep_previous = True
 
         # 1-3. Embed the query (or queries), retrieve products, build RAG context
         # แยก try ของตัวเองเพราะค้นหาล่มคนละสาเหตุกับ LLM ล่ม และควรมีข้อความแจ้งของตัวเอง
@@ -291,7 +322,7 @@ class ChatService:
         # เท่ากับบอกผู้ใช้เต็มปากว่าร้านไม่มีของ ทั้งที่แค่ Qdrant ล่มชั่วคราว
         try:
             products: list[ProductResult] = await self._retrieve(request.message, search_query)
-            if is_follow_up:
+            if keep_previous:
                 products = self._with_previous(products, session.last_products)
             context = self._build_context(products)
         except Exception:
@@ -309,12 +340,15 @@ class ChatService:
 
         # 5. Invoke LangChain chain
         try:
-            async for chunk in self._chain.astream(
+            stream = self._chain.astream(
                 {
                     "context": context,
                     "chat_history": chat_history,
                     "question": request.message,
                 }
+            )
+            async for chunk in _with_idle_timeout(
+                stream, settings.CHAT_ANSWER_IDLE_TIMEOUT_SECONDS
             ):
                 usage.add(chunk)
                 if chunk.content:
@@ -371,7 +405,7 @@ class ChatService:
                 mentioned = set(self._mentioned_product_ids(products, reply_content))
                 if mentioned:
                     session.last_products = [p for p in products if p.product_id in mentioned]
-                elif not is_follow_up:
+                elif not keep_previous:
                     # เปลี่ยนเรื่องแล้วไม่เจอสินค้า ถ้าไม่ล้าง เทิร์นถัดไปจะได้ของเรื่องเก่ากลับมา
                     session.last_products = []
 

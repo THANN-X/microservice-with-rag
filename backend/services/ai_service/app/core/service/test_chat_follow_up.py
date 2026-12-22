@@ -8,10 +8,12 @@ import asyncio
 from dataclasses import replace
 
 import pytest
+from google.api_core.exceptions import ServiceUnavailable
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
+from app.config import settings
 from app.core.domain.models import ChatRequest, ProductResult
 from app.core.service import chat_service
 from app.core.service.chat_service import ChatService
@@ -38,6 +40,9 @@ class FakeGemini(BaseChatModel):
     """คืนคำถามที่เขียนใหม่ (_agenerate) และคำตอบ (_astream) ตามที่ตั้งไว้ พร้อมจด context ที่ได้รับ"""
 
     rewrite: str = "NEW"
+    rewrite_delay: float = 0
+    rewrite_error: Exception | None = None
+    rewrite_finish: str = "STOP"
     answer: str = ""
     contexts: list = []
 
@@ -49,7 +54,12 @@ class FakeGemini(BaseChatModel):
         raise NotImplementedError
 
     async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.rewrite))])
+        await asyncio.sleep(self.rewrite_delay)
+        if self.rewrite_error:
+            raise self.rewrite_error
+        message = AIMessage(content=self.rewrite)
+        info = {"finish_reason": self.rewrite_finish}
+        return ChatResult(generations=[ChatGeneration(message=message, generation_info=info)])
 
     async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
         self.contexts.append(messages[0].content)
@@ -165,6 +175,43 @@ def test_vague_answer_keeps_products_for_the_next_follow_up(chat):
     chat.ask("ใช้ได้นานไหม", rewrite="FOLLOW_UP: หูฟังไร้สายใช้ได้นานไหม", answer="ราว 30 ชั่วโมงค่ะ")
 
     context, _ = chat.ask(ASK_CHEAPEST, rewrite="FOLLOW_UP: รุ่นไหนถูกที่สุด", answer="ควอนตัมค่ะ")
+
+    assert CHEAP_HEADPHONES.name in context
+
+
+# --- เขียนคำถามใหม่ไม่สำเร็จ: ไม่รู้ว่าถามต่อหรือเปลี่ยนเรื่อง ---
+
+
+@pytest.fixture(params=["timeout", "error", "truncated"])
+def failed_rewrite(request, chat, monkeypatch):
+    if request.param == "timeout":
+        monkeypatch.setattr(settings, "CHAT_REWRITE_TIMEOUT_SECONDS", 0.05)
+        chat.gemini.rewrite_delay = 60
+    elif request.param == "error":
+        chat.gemini.rewrite_error = ServiceUnavailable("high demand")
+    else:
+        chat.gemini.rewrite_finish = "MAX_TOKENS"
+
+
+def test_failed_rewrite_keeps_previous_products(chat, failed_rewrite):
+    context, cards = chat.ask(ASK_CHEAPEST, answer="ควอนตัม หูฟังไร้สาย 400 บาทค่ะ")
+
+    assert PHONE.name in context  # คำถามดิบยังถูกค้นอยู่
+    assert CHEAP_HEADPHONES.name in context
+    assert HEADPHONES.name in context
+    assert cards == [CHEAP_HEADPHONES.product_id]
+
+
+def test_failed_rewrite_on_a_topic_switch_still_finds_the_new_topic(chat, failed_rewrite):
+    context, cards = chat.ask(ASK_KETTLE, answer="มี ไททัน กาต้มน้ำ ค่ะ")
+
+    assert context.index(KETTLE.name) < context.index(HEADPHONES.name)
+    assert cards == [KETTLE.product_id]
+
+
+def test_failed_rewrite_with_a_vague_answer_does_not_forget_the_products(chat, failed_rewrite):
+    chat.ask("ใช้ได้นานไหม", answer="ราว 30 ชั่วโมงค่ะ")
+    context, _ = chat.ask(ASK_CHEAPEST, answer="ควอนตัมค่ะ")
 
     assert CHEAP_HEADPHONES.name in context
 
