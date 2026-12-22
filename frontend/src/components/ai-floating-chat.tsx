@@ -3,7 +3,7 @@
 /**
  * AIFloatingChat — ปุ่มลอยมุมล่างขวาสำหรับเปิด AI chat
  *
- * What: Fixed button ที่ลิงก์ไปหน้า /chat ปรากฏในทุกหน้าของ shop
+ * What: Fixed button ที่ลิงก์ไปหน้า /chat ปรากฏในทุกหน้าของ shop ยกเว้นหน้า /chat เอง
  * Why:  ให้ user เข้าถึง AI assistant ได้ตลอดเวลาโดยไม่ต้อง navigate ก่อน
  * How:  ใช้ CSS max-width transition สำหรับ expand label เมื่อ hover
  *       (max-w-0 → max-w-[10rem]) แทน opacity เพราะ text จะไม่ดัน layout กระตุก
@@ -11,8 +11,12 @@
  */
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 
 export default function AIFloatingChat() {
+  // บนมือถือปุ่มนี้ลอยทับปุ่มส่งข้อความของหน้าแชทพอดี
+  if (usePathname() === "/chat") return null;
+
   return (
     <div className="fixed bottom-8 right-8 z-[60] max-md:bottom-20 max-md:right-5">
       <Link

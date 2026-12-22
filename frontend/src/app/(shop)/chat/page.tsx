@@ -6,6 +6,7 @@ import ReactMarkdown from "react-markdown";
 import Link from "next/link";
 import { formatBaht, getMinPrice } from "@/lib/utils";
 import { catalogService } from "@/lib/services";
+import { CHAT_MAX_MESSAGE_CHARS, chatRejectionText } from "@/lib/chat-limits";
 import { CatalogProduct } from "@/lib/types";
 
 interface Message {
@@ -130,6 +131,13 @@ export default function ChatPage() {
         body: JSON.stringify({ message: userInput, session_id: sessionIdRef.current }),
       });
 
+      if (!res.ok) {
+        const rejection = await chatRejectionText(res);
+        if (rejection) {
+          setMessages((prev) => [...prev, { id: Date.now() + 1, role: "ai", text: rejection }]);
+          return;
+        }
+      }
       if (!res.ok || !res.body) throw new Error("Failed to connect to chat API");
 
       const reader = res.body.getReader();
@@ -213,6 +221,15 @@ export default function ChatPage() {
         </div>
       </div>
 
+      {/* คนที่เข้ามาดูผลงานต้องรู้ว่าแชทเงียบเพราะโควตาฟรีหมด ไม่ใช่เว็บพัง */}
+      <div
+        role="note"
+        className="bg-secondary-container text-on-secondary-container px-6 py-2.5 text-xs leading-relaxed"
+      >
+        <strong>เว็บนี้เป็นผลงานตัวอย่าง ไม่ใช่ร้านค้าจริง</strong> ผู้ช่วย AI ใช้โควตาฟรีที่ทุกคนใช้ร่วมกัน
+        บางช่วงจึงอาจตอบไม่ได้ชั่วคราว และกรุณาอย่าพิมพ์ข้อมูลส่วนตัว
+      </div>
+
       {/* Messages */}
       <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-6 py-5 space-y-5 no-scrollbar">
         {messages.map((msg) => (
@@ -267,10 +284,19 @@ export default function ChatPage() {
             className="flex-1 bg-transparent border-none focus:ring-0 text-sm text-on-surface py-1.5 leading-relaxed outline-none"
             placeholder="พิมพ์ข้อความคุยกับ AI..."
             type="text"
+            maxLength={CHAT_MAX_MESSAGE_CHARS}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && handleSend()}
           />
+          {/* maxLength ตัดข้อความที่วางเกินทิ้งเงียบๆ จึงต้องบอกผู้ใช้เมื่อใกล้เต็ม */}
+          {input.length >= CHAT_MAX_MESSAGE_CHARS * 0.8 && (
+            <span
+              className={`text-[10px] shrink-0 ${input.length >= CHAT_MAX_MESSAGE_CHARS ? "text-error font-bold" : "text-on-surface-variant"}`}
+            >
+              {input.length}/{CHAT_MAX_MESSAGE_CHARS}
+            </span>
+          )}
           <button
             onClick={handleSend}
             disabled={!input.trim()}

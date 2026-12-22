@@ -8,8 +8,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import AsyncGenerator
 
-from langchain_core.messages import AIMessage, HumanMessage
-from langchain_core.output_parsers import StrOutputParser
+from google.api_core.exceptions import ResourceExhausted
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_google_genai import ChatGoogleGenerativeAI
 
@@ -21,6 +21,7 @@ from app.core.domain.models import (
 )
 from app.core.port.embedding_port import EmbeddingPort
 from app.core.port.vector_store_port import VectorStorePort
+from app.core.service.daily_cap import DailyCap
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,57 @@ _MARKUP = re.compile(r"[*_`#~\s]+")
 MIN_STANDALONE_TOKEN_LEN = 3
 
 
+DAILY_CAP_MESSAGE = (
+    "ขออภัยค่ะ วันนี้มีผู้ใช้ผู้ช่วย AI ครบจำนวนที่เปิดให้ทดลองใช้แล้ว "
+    "กลับมาถามใหม่ได้หลังเที่ยงคืนนะคะ ระหว่างนี้ยังค้นหาและสั่งซื้อสินค้าในร้านได้ตามปกติค่ะ"
+)
+# Google ตอบ 429 ทั้งตอนเต็มต่อนาทีและเต็มต่อวัน จึงบอกผู้ใช้ให้ครอบคลุมทั้งสองกรณี
+QUOTA_MESSAGE = (
+    "ขออภัยค่ะ ตอนนี้มีคนใช้ผู้ช่วย AI พร้อมกันหลายคน รอสักครู่แล้วลองใหม่นะคะ "
+    "ถ้ายังไม่ได้ แสดงว่าโควตาทดลองของวันนี้หมดแล้ว กลับมาใหม่พรุ่งนี้ได้เลยค่ะ"
+)
+TRUNCATED_NOTICE = "คำตอบยาวเกินกำหนดจึงแสดงได้ไม่ครบ ลองถามให้เจาะจงขึ้น หรือถามทีละเรื่องนะคะ"
+
+
+@dataclass
+class _GeminiUsage:
+    """รวม token ของการเรียก Gemini หนึ่งครั้ง ตอน stream ตัวเลขมาเป็นส่วนเพิ่มของแต่ละ chunk"""
+
+    call: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    finish_reason: str = ""
+
+    def add(self, message: BaseMessage) -> None:
+        usage = getattr(message, "usage_metadata", None) or {}
+        self.input_tokens += usage.get("input_tokens", 0)
+        self.output_tokens += usage.get("output_tokens", 0)
+        self.total_tokens += usage.get("total_tokens", 0)
+        self.finish_reason = message.response_metadata.get("finish_reason") or self.finish_reason
+
+    @property
+    def truncated(self) -> bool:
+        return self.finish_reason == "MAX_TOKENS"
+
+    def log(self) -> None:
+        if not self.total_tokens:
+            logger.warning("Gemini usage call=%s not reported", self.call)
+            return
+        # langchain-google-genai 2.0.7 ไม่ส่ง token ที่ใช้คิดมาให้ แต่ยอดรวมนับไว้ด้วย จึงหาได้จากส่วนต่าง
+        # Google คิดเงิน thinking ในราคา output
+        thinking = max(0, self.total_tokens - self.input_tokens - self.output_tokens)
+        logger.info(
+            "Gemini usage call=%s model=%s input=%d output=%d thinking=%d finish=%s",
+            self.call,
+            settings.GEMINI_MODEL,
+            self.input_tokens,
+            self.output_tokens,
+            thinking,
+            self.finish_reason or "-",
+        )
+
+
 @dataclass
 class _Session:
     """ประวัติของ session หนึ่ง พร้อมเวลาที่ถูกใช้ล่าสุดไว้ให้ตัวกวาดใช้ตัดสิน"""
@@ -83,12 +135,14 @@ class ChatService:
     ):
         self._vector_store = vector_store
         self._embedding = embedding
+        self._daily_cap = DailyCap(settings.CHAT_DAILY_TOTAL_LIMIT)
 
         # LangChain LLM
         self._llm = ChatGoogleGenerativeAI(
             model=settings.GEMINI_MODEL,
             google_api_key=settings.GOOGLE_API_KEY,
             temperature=0.7,
+            max_output_tokens=settings.CHAT_ANSWER_MAX_TOKENS,
         )
 
         # ตัวเขียน query ใหม่ต้องนิ่ง ใช้ LLM ตัวเดียวกับที่ตอบคำถาม (temperature 0.7) ไม่ได้
@@ -97,6 +151,7 @@ class ChatService:
             model=settings.GEMINI_MODEL,
             google_api_key=settings.GOOGLE_API_KEY,
             temperature=0.0,
+            max_output_tokens=settings.CHAT_REWRITE_MAX_TOKENS,
         )
 
         # Prompt with conversation history
@@ -119,9 +174,7 @@ class ChatService:
                 ("human", "{question}"),
             ]
         )
-        self._contextualize_chain = (
-            self._contextualize_prompt | self._rewriter_llm | StrOutputParser()
-        )
+        self._contextualize_chain = self._contextualize_prompt | self._rewriter_llm
 
         # In-memory conversation history per session (เรียงจากตัวที่ไม่ได้ใช้นานสุด -> ตัวล่าสุด)
         self._history: OrderedDict[str, _Session] = OrderedDict()
@@ -159,22 +212,53 @@ class ChatService:
             del self._history[session_id]
             logger.info("Expired idle chat session %s (idle > %ds)", session_id, ttl)
 
+    @staticmethod
+    def _input_error(request: ChatRequest) -> str | None:
+        if len(request.message) > settings.CHAT_MAX_MESSAGE_CHARS:
+            return f"ข้อความยาวเกินไปค่ะ พิมพ์ได้ไม่เกิน {settings.CHAT_MAX_MESSAGE_CHARS} ตัวอักษรนะคะ"
+        if len(request.session_id) > settings.CHAT_MAX_SESSION_ID_CHARS:
+            return "รหัสการสนทนาไม่ถูกต้องค่ะ กรุณาเปิดหน้าแชทใหม่อีกครั้งนะคะ"
+        return None
+
+    async def _rewrite_query(self, message: str, chat_history: list) -> str:
+        """เขียนคำถามต่อเนื่องให้ค้นหาได้ด้วยตัวเอง ถ้าทำไม่สำเร็จคืนคำถามเดิม"""
+        response = await self._contextualize_chain.ainvoke(
+            {"chat_history": chat_history[-REWRITE_HISTORY_MSGS:], "question": message}
+        )
+        usage = _GeminiUsage("rewrite")
+        usage.add(response)
+        usage.log()
+
+        rewritten = response.content.strip()
+        # query ที่ถูกตัดกลางประโยคอาจเหลือแต่เงื่อนไขครึ่งเดียว ค้นด้วยคำถามเดิมดีกว่า
+        if usage.truncated or not rewritten:
+            return message
+        return rewritten
+
     async def chat(self, request: ChatRequest) -> AsyncGenerator[ChatResponseChunk, None]:
+        # ด่านก่อนเสียเงิน: ต้องอยู่ก่อนทุกการเรียก Gemini และก่อนสร้าง session ในหน่วยความจำ
+        if error := self._input_error(request):
+            yield ChatResponseChunk(event_type="error", text_content=error)
+            yield ChatResponseChunk(event_type="done")
+            return
+
+        if not self._daily_cap.try_acquire():
+            logger.warning("Daily chat cap reached (%d questions)", settings.CHAT_DAILY_TOTAL_LIMIT)
+            # ส่งเป็น chunk ไม่ใช่ error เพราะระบบไม่ได้พัง หน้าเว็บจะแสดงเป็นข้อความปกติของผู้ช่วย
+            yield ChatResponseChunk(event_type="chunk", text_content=DAILY_CAP_MESSAGE)
+            yield ChatResponseChunk(event_type="done")
+            return
+        logger.info(
+            "Chat question %d/%d today", self._daily_cap.used, settings.CHAT_DAILY_TOTAL_LIMIT
+        )
+
         # 0. Contextualize user query using chat history
         chat_history = self._session_history(request.session_id)
         search_query = request.message
 
         if chat_history:
             try:
-                rewritten = await self._contextualize_chain.ainvoke(
-                    {
-                        "chat_history": chat_history[-REWRITE_HISTORY_MSGS:],
-                        "question": request.message,
-                    }
-                )
-                rewritten = rewritten.strip()
-                if rewritten:
-                    search_query = rewritten
+                search_query = await self._rewrite_query(request.message, chat_history)
                 logger.info("Contextualized query: %s", search_query)
             except Exception:
                 logger.exception("Error contextualizing query")
@@ -197,6 +281,7 @@ class ChatService:
 
         reply_content = ""
         failed = False
+        usage = _GeminiUsage("answer")
 
         # 5. Invoke LangChain chain
         try:
@@ -207,9 +292,18 @@ class ChatService:
                     "question": request.message,
                 }
             ):
+                usage.add(chunk)
                 if chunk.content:
                     reply_content += chunk.content
                     yield ChatResponseChunk(event_type="chunk", text_content=chunk.content)
+
+            # ชน CHAT_ANSWER_MAX_TOKENS: บอกผู้ใช้ตรงๆ ว่าคำตอบไม่ครบ ดีกว่าปล่อยให้จบกลางประโยคเฉยๆ
+            # ไม่ใส่ใน reply_content เพื่อไม่ให้ข้อความของระบบปนเข้าประวัติที่ส่งกลับให้โมเดล
+            if usage.truncated:
+                separator = "\n\n" if reply_content else ""
+                yield ChatResponseChunk(
+                    event_type="chunk", text_content=f"{separator}*({TRUNCATED_NOTICE})*"
+                )
 
             # 5.1 Yield products that were actually mentioned by the AI
             relevant_product_ids = self._mentioned_product_ids(products, reply_content)
@@ -217,6 +311,13 @@ class ChatService:
             if relevant_product_ids:
                 yield ChatResponseChunk(event_type="products", product_ids=relevant_product_ids)
 
+            yield ChatResponseChunk(event_type="done")
+        except ResourceExhausted:
+            # โควตารวมของโปรเจกต์เต็ม ไม่ใช่ระบบพัง จึงตอบเป็นข้อความปกติเหมือนตอนชนเพดานของเราเอง
+            failed = True
+            logger.warning("Gemini quota exhausted")
+            separator = "\n\n" if reply_content else ""
+            yield ChatResponseChunk(event_type="chunk", text_content=separator + QUOTA_MESSAGE)
             yield ChatResponseChunk(event_type="done")
         except Exception:
             failed = True
@@ -231,6 +332,9 @@ class ChatService:
                 event_type="error", text_content="ขออภัยค่ะ ระบบ AI มีปัญหาชั่วคราว กรุณาลองใหม่อีกครั้งนะคะ"
             )
         finally:
+            # อยู่ใน finally เพราะผู้ใช้ปิดแท็บกลางคันก็ยังเสียค่า token ที่สร้างไปแล้ว
+            usage.log()
+
             # 6. Update conversation history
             # ต้องอยู่ใน finally เพราะถ้าผู้ใช้ปิดแท็บกลางคัน generator จะถูกปิดที่บรรทัด yield
             # โค้ดที่อยู่ถัดจาก try จะไม่ถูกรันเลย เทิร์นนั้นหายไปจากประวัติทั้งที่ผู้ใช้เห็นคำตอบไปแล้ว

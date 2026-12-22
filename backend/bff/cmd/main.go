@@ -5,10 +5,12 @@ import (
 	"bff/internal/adapter/handler"
 	"bff/internal/core/service"
 	bffmiddleware "bff/internal/middleware"
+	"fmt"
 	"health"
 	"jwtutils"
 	"log"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -118,8 +120,21 @@ func main() {
 	var chatHandler *handler.ChatHandler
 	if aiClient != nil {
 		chatService := service.NewChatService(aiClient)
-		chatHandler = handler.NewChatHandler(chatService)
+		chatHandler = handler.NewChatHandler(chatService, handler.ChatInputLimits{
+			MessageChars:   getEnvPositiveInt("CHAT_MAX_MESSAGE_CHARS", 500),
+			SessionIDChars: getEnvPositiveInt("CHAT_MAX_SESSION_ID_CHARS", 64),
+		})
 	}
+
+	// What: จำกัดจำนวนคำถามแชทต่อผู้ใช้ (ดู bffmiddleware.ChatLimits)
+	// Why:  /chat ไม่ต้อง login และทุกคำถามเสียค่า Gemini → ถ้าไม่จำกัด ใครก็เผาเงินเราได้
+	trustedProxies, err := bffmiddleware.ParseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	if err != nil {
+		panic("TRUSTED_PROXIES: " + err.Error())
+	}
+	chatPerMinute := getEnvPositiveInt("CHAT_LIMIT_PER_MINUTE", 3)
+	chatPerDay := getEnvPositiveInt("CHAT_LIMIT_PER_DAY", 30)
+	chatLimits := bffmiddleware.ChatLimits(chatPerMinute, chatPerDay, trustedProxies)
 
 	// ═══════════════════════════════════════════════════════════════════════════
 	// 5) JWT + Security Middleware
@@ -183,7 +198,7 @@ func main() {
 
 	// --- AI Chat (gRPC → Protobuf) ---
 	if chatHandler != nil {
-		app.Post("/chat", chatHandler.Chat)
+		app.Post("/chat", append(chatLimits, chatHandler.Chat)...)
 	} else {
 		app.Post("/chat", func(c *fiber.Ctx) error {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
@@ -287,6 +302,7 @@ func main() {
 	log.Printf("  Catalog:      %s", catalogURL)
 	log.Printf("  OrderHistory: %s", orderHistoryURL)
 	log.Printf("  AI (gRPC):    %s", aiServiceURL)
+	log.Printf("  Chat limits:  %d/min, %d/day per client, trusted proxies: %v", chatPerMinute, chatPerDay, trustedProxies)
 
 	if err := checker.Serve(app, ":"+port); err != nil {
 		panic("BFF failed: " + err.Error())
@@ -300,4 +316,20 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// What: เหมือน getEnv แต่ต้องเป็นจำนวนเต็มบวก ไม่งั้น panic ตอน start
+// Why:  ค่า limit ที่พิมพ์ผิดต้องไม่ถูกแทนด้วยค่าอื่นเงียบๆ
+//
+//	เช่น limiter ของ Fiber เจอ Max <= 0 จะใช้ 5 แทนโดยไม่บอก
+func getEnvPositiveInt(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		panic(fmt.Sprintf("%s must be a positive whole number, got %q", key, v))
+	}
+	return n
 }

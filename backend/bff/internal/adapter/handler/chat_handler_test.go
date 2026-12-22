@@ -5,6 +5,7 @@ import (
 	"bff/internal/core/service"
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -52,7 +53,7 @@ func hang(ctx context.Context, _ chan<- *dto.ChatResponseChunk) error {
 
 func startChatServer(t *testing.T, ai *fakeAI, cfg fiber.Config, tune func(h *ChatHandler)) (*fiber.App, string) {
 	t.Helper()
-	h := NewChatHandler(service.NewChatService(ai))
+	h := NewChatHandler(service.NewChatService(ai), ChatInputLimits{MessageChars: 10, SessionIDChars: 5})
 	if tune != nil {
 		tune(h)
 	}
@@ -199,5 +200,60 @@ func TestChat_ShutdownEndsOpenStream(t *testing.T) {
 	}
 	if err := ai.waitUpstreamClosed(t, time.Second); !errors.Is(err, context.Canceled) {
 		t.Errorf("upstream ctx.Err() = %v, want Canceled", err)
+	}
+}
+
+// limit ใน startChatServer: ข้อความ 10 ตัวอักษร, session_id 5 ตัวอักษร
+func TestChat_InputLimits(t *testing.T) {
+	tests := []struct {
+		name, message, sessionID string
+		want                     int
+		wantCode                 string
+	}{
+		// "สวัสดีครับ" = 10 ตัวอักษร แต่ 30 byte → ถ้านับ byte จะถูกปฏิเสธผิดๆ
+		{"Thai message exactly at the limit", "สวัสดีครับ", "s1", 200, ""},
+		{"one character over", "สวัสดีครับบ", "s1", 400, "message_too_long"},
+		{"only spaces", "   ", "s1", 400, ""},
+		{"session_id at the limit", "hi", "12345", 200, ""},
+		{"session_id too long", "hi", "123456", 400, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ai := newFakeAI(func(context.Context, chan<- *dto.ChatResponseChunk) error { return nil })
+			_, url := startChatServer(t, ai, fiber.Config{}, nil)
+
+			payload, _ := json.Marshal(dto.ChatRequest{Message: tt.message, SessionID: tt.sessionID})
+			resp, err := http.Post(url, "application/json", strings.NewReader(string(payload)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+
+			if resp.StatusCode != tt.want {
+				t.Fatalf("status = %d (%s), want %d", resp.StatusCode, body, tt.want)
+			}
+			if tt.want == 200 {
+				return
+			}
+			select {
+			case <-ai.done:
+				t.Error("rejected request still reached ai_service")
+			default:
+			}
+			var got struct {
+				Code     string `json:"code"`
+				MaxChars int    `json:"max_chars"`
+			}
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Code != tt.wantCode {
+				t.Errorf("code = %q, want %q", got.Code, tt.wantCode)
+			}
+			if tt.wantCode == "message_too_long" && got.MaxChars != 10 {
+				t.Errorf("max_chars = %d, want 10", got.MaxChars)
+			}
+		})
 	}
 }

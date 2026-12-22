@@ -216,6 +216,13 @@ services:
       - AI_SERVICE_URL=ai-service-app:50051
       - ALLOWED_ORIGINS=http://localhost:3000
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required, set it in .env}
+      # คุมค่า Gemini ของ /chat ซึ่งเปิดให้ใช้โดยไม่ต้อง login (ความหมายแต่ละตัวดู .env.example)
+      - CHAT_LIMIT_PER_MINUTE=${CHAT_LIMIT_PER_MINUTE:-3}
+      - CHAT_LIMIT_PER_DAY=${CHAT_LIMIT_PER_DAY:-30}
+      - CHAT_MAX_MESSAGE_CHARS=${CHAT_MAX_MESSAGE_CHARS:-500}
+      - CHAT_MAX_SESSION_ID_CHARS=${CHAT_MAX_SESSION_ID_CHARS:-64}
+      # ว่าง = ไม่เชื่อ X-Forwarded-For จากใครเลย ถูกต้องสำหรับ dev ที่ browser ต่อ BFF ตรงๆ (prod ตั้งใน prod.yml)
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
     # WHY service_healthy? BFF เปิดรับ traffic ก็ต่อเมื่อ service ปลายทางต่อ DB ได้แล้วจริง
     #     ไม่ใช่แค่ container start → ลด 502 ช่วง stack เพิ่งขึ้น
     # ai-service ใช้แค่ service_started: โหลดโมเดลนานหลายนาที และ BFF ทำงานต่อได้ถ้ายังไม่มี AI
@@ -343,6 +350,12 @@ services:
       # RAG retrieval ปรับได้โดยไม่ต้อง rebuild image
       - RAG_TOP_K=${RAG_TOP_K:-5}
       - RAG_SCORE_THRESHOLD=${RAG_SCORE_THRESHOLD:-0.45}
+      # คุมค่า Gemini — สองตัวแรกใช้ค่าเดียวกับ BFF
+      - CHAT_MAX_MESSAGE_CHARS=${CHAT_MAX_MESSAGE_CHARS:-500}
+      - CHAT_MAX_SESSION_ID_CHARS=${CHAT_MAX_SESSION_ID_CHARS:-64}
+      - CHAT_DAILY_TOTAL_LIMIT=${CHAT_DAILY_TOTAL_LIMIT:-200}
+      - CHAT_ANSWER_MAX_TOKENS=${CHAT_ANSWER_MAX_TOKENS:-1024}
+      - CHAT_REWRITE_MAX_TOKENS=${CHAT_REWRITE_MAX_TOKENS:-256}
     # WHY path นี้? image รันเป็น user app (ไม่ใช่ root) และตั้ง HF_HOME ไว้ที่นี่
     #     ยังใช้ volume เดิม (โมเดลที่โหลดไว้ไม่หาย) ส่วนเจ้าของไฟล์ ai-cache-init แก้ให้ก่อน start
     volumes:
