@@ -459,7 +459,7 @@ CHAT_MAX_MESSAGE_CHARS=500       # characters, not bytes; also in frontend/src/l
 CHAT_MAX_SESSION_ID_CHARS=64
 CHAT_ANSWER_MAX_TOKENS=1024      # output tokens, including any the model spends thinking
 CHAT_REWRITE_MAX_TOKENS=256
-CHAT_REWRITE_TIMEOUT_SECONDS=8   # whole rewrite call; after that the question is searched as typed
+CHAT_REWRITE_TIMEOUT_SECONDS=8   # whole rewrite call; after that: search as typed, keep previous products
 CHAT_ANSWER_IDLE_TIMEOUT_SECONDS=15  # wait for the first piece of the answer, and between pieces
 # TRUSTED_PROXIES=               # leave unset: nobody in dev, Docker's private ranges in prod
 ```
@@ -477,7 +477,7 @@ CHAT_ANSWER_IDLE_TIMEOUT_SECONDS=15  # wait for the first piece of the answer, a
 > A request passes them in this order: per-client limit (BFF, `429` with `Retry-After`), message length (BFF, `400`, checked again in the AI service), the shared daily cap (AI service, answers with a friendly message and makes no Gemini call), then the output token limit on each Gemini call.
 >
 > - **Google's quota can still run out first**, for example with three busy visitors in the same minute. The chat then says that many people are using it, instead of showing an error.
-> - **An overloaded Gemini shows an error instead of hanging.** Rewriting a follow-up may take 8 seconds, then the question is searched as typed. The answer may go 15 seconds without sending anything, so the error message appears about 23 seconds after the question at worst, plus the product search. A long answer that keeps arriving is not cut off until the BFF's limit of 2 minutes. Google's client library retries a `503` silently for up to 10 minutes by default; that is turned off, which leaves at most one logged retry per call.
+> - **An overloaded Gemini shows an error instead of hanging.** Rewriting a follow-up may take 8 seconds, then the question is searched as typed. Without the rewrite it is not known whether the subject changed, so the products from the previous answer stay in the context too. The answer may go 15 seconds without sending anything, so the error message appears about 23 seconds after the question at worst, plus the product search. A long answer that keeps arriving is not cut off until the BFF's limit of 2 minutes. Google's client library retries a `503` silently for up to 10 minutes by default; that is turned off, which leaves at most one logged retry per call.
 > - **The counters are in memory.** Restarting the BFF resets the per-client counts and restarting the AI service resets the daily cap, so the worst case for one day is the cap multiplied by the number of starts. Two instances would each count on their own.
 > - **`TRUSTED_PROXIES` decides who is counted.** Behind a reverse proxy every connection comes from the proxy, so the BFF reads `X-Forwarded-For` from right to left and takes the first address that is not a trusted proxy. A value the visitor sends is to the left of that and never used. The prod default trusts Docker's private ranges, which is safe only because the BFF is published on `127.0.0.1`.
 > - **Every Gemini call logs its tokens**, so the real cost can be measured: `docker logs ai-service-app | grep "Gemini usage"`.

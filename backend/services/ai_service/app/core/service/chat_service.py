@@ -263,7 +263,7 @@ class ChatService:
         return None
 
     async def _rewrite_query(self, message: str, chat_history: list) -> tuple[str, bool]:
-        """คืน (คำที่ใช้ค้น, เป็นคำถามต่อเนื่องไหม) ถ้าทำไม่สำเร็จใช้คำถามเดิม"""
+        """คืน (คำที่ใช้ค้น, ต้องพกสินค้าของเทิร์นก่อนไปด้วยไหม)"""
         async with asyncio.timeout(settings.CHAT_REWRITE_TIMEOUT_SECONDS):
             response = await self._contextualize_chain.ainvoke(
                 {"chat_history": chat_history[-REWRITE_HISTORY_MSGS:], "question": message}
@@ -273,8 +273,9 @@ class ChatService:
         usage.log()
 
         # query ที่ถูกตัดกลางประโยคอาจเหลือแต่เงื่อนไขครึ่งเดียว ค้นด้วยคำถามเดิมดีกว่า
+        # และถือว่าไม่รู้ว่าถามต่อหรือเปล่า เหมือนตอนเรียกไม่สำเร็จใน chat()
         if usage.truncated:
-            return message, False
+            return message, True
         return self._parse_rewrite(response.content, message)
 
     async def chat(self, request: ChatRequest) -> AsyncGenerator[ChatResponseChunk, None]:
@@ -298,16 +299,22 @@ class ChatService:
         chat_history = self._session_history(request.session_id)
         session = self._history[request.session_id]
         search_query = request.message
-        is_follow_up = False
+        keep_previous = False
 
         if chat_history:
             try:
-                search_query, is_follow_up = await self._rewrite_query(
+                search_query, keep_previous = await self._rewrite_query(
                     request.message, chat_history
                 )
-                logger.info("Contextualized query (follow_up=%s): %s", is_follow_up, search_query)
+                logger.info(
+                    "Contextualized query (keep_previous=%s): %s", keep_previous, search_query
+                )
             except Exception:
                 logger.exception("Error contextualizing query")
+                # ไม่รู้ว่าถามต่อเรื่องเดิมหรือเปลี่ยนเรื่อง จึงพกสินค้าเดิมไปด้วย
+                # ไม่งั้น "รุ่นไหนถูกที่สุด" จะค้นได้แต่ของหมวดอื่น แล้วตอบว่าร้านไม่มีของที่เพิ่งแนะนำ
+                # ถ้าที่จริงเปลี่ยนเรื่อง ผลค้นหาของเรื่องใหม่ก็ยังอยู่ครบ แค่มีของเก่าต่อท้าย
+                keep_previous = True
 
         # 1-3. Embed the query (or queries), retrieve products, build RAG context
         # แยก try ของตัวเองเพราะค้นหาล่มคนละสาเหตุกับ LLM ล่ม และควรมีข้อความแจ้งของตัวเอง
@@ -315,7 +322,7 @@ class ChatService:
         # เท่ากับบอกผู้ใช้เต็มปากว่าร้านไม่มีของ ทั้งที่แค่ Qdrant ล่มชั่วคราว
         try:
             products: list[ProductResult] = await self._retrieve(request.message, search_query)
-            if is_follow_up:
+            if keep_previous:
                 products = self._with_previous(products, session.last_products)
             context = self._build_context(products)
         except Exception:
@@ -398,7 +405,7 @@ class ChatService:
                 mentioned = set(self._mentioned_product_ids(products, reply_content))
                 if mentioned:
                     session.last_products = [p for p in products if p.product_id in mentioned]
-                elif not is_follow_up:
+                elif not keep_previous:
                     # เปลี่ยนเรื่องแล้วไม่เจอสินค้า ถ้าไม่ล้าง เทิร์นถัดไปจะได้ของเรื่องเก่ากลับมา
                     session.last_products = []
 
