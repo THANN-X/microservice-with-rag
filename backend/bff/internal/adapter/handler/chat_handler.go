@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -42,16 +44,24 @@ type writeDeadliner interface {
 	SetWriteDeadline(t time.Time) error
 }
 
+// ChatInputLimits ความยาวสูงสุดของข้อมูลที่ client ส่งมา นับเป็นตัวอักษร
+type ChatInputLimits struct {
+	MessageChars   int
+	SessionIDChars int
+}
+
 type ChatHandler struct {
 	svc               *service.ChatService
+	limits            ChatInputLimits
 	streamTimeout     time.Duration
 	heartbeatInterval time.Duration
 	writeTimeout      time.Duration
 }
 
-func NewChatHandler(svc *service.ChatService) *ChatHandler {
+func NewChatHandler(svc *service.ChatService, limits ChatInputLimits) *ChatHandler {
 	return &ChatHandler{
 		svc:               svc,
+		limits:            limits,
 		streamTimeout:     chatStreamTimeout,
 		heartbeatInterval: chatHeartbeatInterval,
 		writeTimeout:      chatWriteTimeout,
@@ -66,9 +76,27 @@ func (h *ChatHandler) Chat(c *fiber.Ctx) error {
 		})
 	}
 
-	if req.Message == "" {
+	// ช่องว่างล้วนก็เสียค่า Gemini เท่าคำถามจริง
+	if strings.TrimSpace(req.Message) == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "message is required",
+		})
+	}
+
+	// WHY RuneCountInString ไม่ใช่ len()? len() นับ byte และอักษรไทยหนึ่งตัวคือ 3 byte
+	//   ถ้าใช้ len() เพดาน 500 จะเหลือราว 166 ตัวอักษรไทย
+	if utf8.RuneCountInString(req.Message) > h.limits.MessageChars {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error":     fmt.Sprintf("message is too long (max %d characters)", h.limits.MessageChars),
+			"code":      "message_too_long",
+			"max_chars": h.limits.MessageChars,
+		})
+	}
+
+	// ai_service เก็บ session_id เป็น key ใน memory และเขียนลง log → ไม่ให้ยาวตามใจ client
+	if utf8.RuneCountInString(req.SessionID) > h.limits.SessionIDChars {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error": fmt.Sprintf("session_id is too long (max %d characters)", h.limits.SessionIDChars),
 		})
 	}
 

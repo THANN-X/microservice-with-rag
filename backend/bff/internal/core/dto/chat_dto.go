@@ -1,7 +1,7 @@
 package dto
 
 type ChatRequest struct {
-	Message   string `json:"message" validate:"required,min=1,max=1000"`
+	Message   string `json:"message"`
 	SessionID string `json:"session_id"`
 }
 

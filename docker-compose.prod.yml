@@ -74,6 +74,13 @@ services:
       #     ถ้าไม่ตรง browser จะบล็อกทุก request ที่เรียก BFF ตรง (เช่นหน้า chat)
       # WHY :? ไม่ใช่ default เป็น localhost? ถ้าลืม ทุกอย่างขึ้นปกติ แต่ chat พังเฉพาะกับผู้ใช้จริง
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS in .env to the public frontend origin}
+      # WHY ต้องเชื่อ proxy? ทุก request มาจาก reverse proxy → ถ้าไม่อ่าน X-Forwarded-For ที่มันเติมให้
+      #     ผู้ใช้ทุกคนจะถูกนับเป็นคนเดียวกัน แล้วทั้งเว็บถามได้รวมกันแค่ 3 ข้อต่อนาที
+      # WHY ช่วง IP ของ Docker? proxy บน host เข้ามาทาง gateway ของ network ส่วน proxy ที่เป็น container อยู่ใน network เดียวกัน
+      #     ทั้งสองแบบ IP อยู่ในช่วงนี้ แต่เลขจริงเปลี่ยนได้เมื่อสร้าง network ใหม่
+      # ⚠️ ปลอดภัยเพราะ port ด้านบนผูก 127.0.0.1 ถ้าเปิด BFF ออกอินเทอร์เน็ตตรงๆ คนนอกก็จะผ่าน gateway เดียวกัน
+      #     แล้วปลอม X-Forwarded-For หลุด limit ได้
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16}
     logging: *default-logging
 
   qdrant:

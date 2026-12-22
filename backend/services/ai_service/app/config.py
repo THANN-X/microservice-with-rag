@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 
@@ -31,6 +32,19 @@ class Settings(BaseSettings):
     # LLM (Gemini)
     GOOGLE_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.1-flash-lite"
+
+    # Cost limits — ทุกคำถามเสียค่า Gemini และหน้าแชทเปิดให้ใช้โดยไม่ต้อง login
+    # สองค่าแรกต้องตรงกับของ BFF ซึ่งเช็คก่อนอยู่แล้ว ที่นี่เช็คซ้ำเผื่อมีใครเรียก gRPC โดยไม่ผ่าน BFF
+    # นับเป็นตัวอักษร ไม่ใช่ byte
+    CHAT_MAX_MESSAGE_CHARS: int = Field(default=500, gt=0)
+    CHAT_MAX_SESSION_ID_CHARS: int = Field(default=64, gt=0)
+    # จำนวนคำถามต่อวันของทุกคนรวมกัน (ตัดวันตอนเที่ยงคืนเวลาไทย) 0 = ปิดการเรียก Gemini ทั้งหมด
+    CHAT_DAILY_TOTAL_LIMIT: int = Field(default=200, ge=0)
+    # Gemini นับ token ที่ใช้คิด (thinking) รวมใน max_output_tokens ด้วย
+    # gemini-3.1-flash-lite แทบไม่คิดเลยเป็นค่าเริ่มต้น แต่ถ้าเปลี่ยนไปใช้โมเดลที่คิดเยอะต้องเพิ่มสองค่านี้
+    # ไม่งั้น token หมดตั้งแต่ตอนคิด แล้วได้คำตอบว่าง
+    CHAT_ANSWER_MAX_TOKENS: int = Field(default=1024, gt=0)
+    CHAT_REWRITE_MAX_TOKENS: int = Field(default=256, gt=0)
 
     # Conversation memory
     CONVERSATION_MAX_HISTORY: int = 10

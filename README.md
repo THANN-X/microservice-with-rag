@@ -450,6 +450,16 @@ QDRANT_COLLECTION=products_bge_m3
 # tunable without rebuilding the image -- see Retrieval Evaluation for how these were chosen
 RAG_TOP_K=5
 RAG_SCORE_THRESHOLD=0.45
+
+# --- AI Service: cost limits (optional, defaults shown) ---
+CHAT_LIMIT_PER_MINUTE=3          # questions per client (by IP) per minute
+CHAT_LIMIT_PER_DAY=30            # questions per client per 24 hours
+CHAT_DAILY_TOTAL_LIMIT=200       # questions per day for everyone together, 0 = AI chat off
+CHAT_MAX_MESSAGE_CHARS=500       # characters, not bytes; also in frontend/src/lib/chat-limits.ts
+CHAT_MAX_SESSION_ID_CHARS=64
+CHAT_ANSWER_MAX_TOKENS=1024      # output tokens, including any the model spends thinking
+CHAT_REWRITE_MAX_TOKENS=256
+# TRUSTED_PROXIES=               # leave unset: nobody in dev, Docker's private ranges in prod
 ```
 
 `.env.example` in the project root lists every key with placeholder values -- copy it to `.env` to get started.
@@ -459,6 +469,15 @@ RAG_SCORE_THRESHOLD=0.45
 > - `JWT_SECRET` must be the same value for auth-service and the BFF (generate one with `openssl rand -hex 32`).
 > - `MONGO_PASSWORD` must match the password the `mongo_data` volume was first created with, because Mongo only applies it on first init. Volumes created before this change used `password`; setting a new value without recreating the volume (or running `db.changeUserPassword` first) makes catalog-service and order-history-service fail with `Authentication failed`. It also goes into a connection URI, so avoid `@ : / ?`.
 > - **Payments must be configured on purpose.** order-service refuses to start unless it has either both `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`, or neither plus `PAYMENT_GATEWAY=stub`. It used to fall back to the stub silently, and the stub approves every charge and trusts any webhook body, so anyone could mark an order paid. A key without its webhook secret is also refused: Stripe would charge the card, every webhook would fail verification, and the payment timeout would cancel the paid order 30 minutes later. Use `sk_test_` keys for a public demo; a `sk_live_` key logs a warning at startup because it charges real cards.
+
+> 💸 **What the public chat can use.** `/chat` needs no login, so these limits stop one visitor from using up Gemini for everyone. On the free tier that means the shared quota; on a paid project it means the bill. The defaults fit the free tier of `gemini-3.1-flash-lite` as shown in AI Studio in December 2026: 15 requests per minute and 500 per day for the whole project. One question makes up to 2 Gemini calls, so 200 questions a day is at most 400 calls, and two visitors asking as fast as they can (3 questions a minute each) stay at 12 calls a minute. On a paid project the same limits cap the worst case at roughly $2.6 a day.
+>
+> A request passes them in this order: per-client limit (BFF, `429` with `Retry-After`), message length (BFF, `400`, checked again in the AI service), the shared daily cap (AI service, answers with a friendly message and makes no Gemini call), then the output token limit on each Gemini call.
+>
+> - **Google's quota can still run out first**, for example with three busy visitors in the same minute. The chat then says that many people are using it, instead of showing an error.
+> - **The counters are in memory.** Restarting the BFF resets the per-client counts and restarting the AI service resets the daily cap, so the worst case for one day is the cap multiplied by the number of starts. Two instances would each count on their own.
+> - **`TRUSTED_PROXIES` decides who is counted.** Behind a reverse proxy every connection comes from the proxy, so the BFF reads `X-Forwarded-For` from right to left and takes the first address that is not a trusted proxy. A value the visitor sends is to the left of that and never used. The prod default trusts Docker's private ranges, which is safe only because the BFF is published on `127.0.0.1`.
+> - **Every Gemini call logs its tokens**, so the real cost can be measured: `docker logs ai-service-app | grep "Gemini usage"`.
 
 > ⚠️ **Never commit your `.env`.** It is already excluded via `.gitignore`.
 
@@ -474,7 +493,7 @@ RAG_SCORE_THRESHOLD=0.45
 > Editing `config.py` while the root `.env` still pins the old model leaves the service running the old model with no error anywhere. Verify what actually took effect:
 >
 > ```bash
-> docker exec ai-service-app printenv | grep -E 'EMBEDDING|QDRANT_COLLECTION|RAG_'
+> docker exec ai-service-app printenv | grep -E 'EMBEDDING|QDRANT_COLLECTION|RAG_|CHAT_'
 > ```
 
 ---
