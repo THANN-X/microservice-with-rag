@@ -37,25 +37,42 @@ SYSTEM_TEMPLATE = (
 # prompt ตัวเดิมเป็นตัวอย่างมาตรฐานของ LangChain ซึ่งไม่ได้พูดถึงการเปลี่ยนหัวข้อเลย
 # ผลคือพอผู้ใช้ถามมือถือแล้วสลับไปถามเสื้อผ้า มันเขียนคำถามใหม่เป็น
 # "มีสมาร์ทโฟนสีเขียวไม่เกิน 50,000 หรือทางร้านมีเสื้อผ้าด้วยหรือไม่" แล้วค้นได้แต่มือถือ
-# กฎข้อ 1 กับ 3 และตัวอย่างคู่แรกมีไว้กันเคสนี้โดยเฉพาะ
+# กฎข้อ NEW กับตัวอย่างที่ถามเรื่องใหม่มีไว้กันเคสนี้โดยเฉพาะ
+#
+# เกณฑ์ต้องเป็น "คำถามบอกไหมว่าถามถึงสินค้าอะไร" ไม่ใช่ "อ่านรู้เรื่องด้วยตัวเองไหม" แบบที่เคยใช้
+# เพราะ "รุ่นไหนถูกที่สุด" เป็นประโยคสมบูรณ์ โมเดลจึงคืนมาทั้งอย่างนั้น หัวข้อหูฟังจากเทิร์นก่อนหาย
+# แล้วค้นได้แต่มือถือ จนตอบผู้ใช้ว่าร้านไม่มีหูฟัง
+#
+# ให้โมเดลบอกออกมาตรงๆ ว่า NEW หรือ FOLLOW_UP เพราะเดาจาก "ข้อความถูกแก้ไหม" ไม่ได้
+# ต่อให้สั่งให้คืนคำถามเดิมเป๊ะ มันก็ยังเกลา "แล้วกาต้มน้ำล่ะ มีไหม" เป็น "มีกาต้มน้ำไหม"
 CONTEXTUALIZE_TEMPLATE = (
-    "You rewrite the user's latest question into a standalone search query "
-    "for an online store's product catalog.\n"
-    "Rules:\n"
-    "1. If the latest question already makes sense on its own, return it EXACTLY as "
-    "written. Do not rephrase it, expand it, or make it more polite.\n"
-    "2. Pull details from the chat history ONLY when the latest question depends on "
-    "them (e.g. 'แล้วสีอื่นมีไหม', 'อันไหนถูกกว่ากัน').\n"
-    "3. When the user moves to a new topic or a different product category, DROP every "
-    "constraint from earlier turns — category, colour, budget, brand. "
-    "Never merge the previous question with the new one.\n"
-    "4. Output one short question and nothing else. No answer, no explanation.\n\n"
+    "You prepare the user's latest question for searching an online store's product catalog. "
+    "Decide whether it needs the chat history, then answer in one of two forms:\n"
+    "NEW\n"
+    "FOLLOW_UP: <standalone question>\n\n"
+    "NEW: the latest question itself names a product or product category, or asks about the "
+    "store in general. It is searched exactly as the user typed it, so output only the word NEW.\n"
+    "FOLLOW_UP: the latest question does not say which product it is about (it only says "
+    "'which one', 'the cheapest', another colour, a brand or a budget), or it points back to a "
+    "product already shown ('this one', 'the second one'). A question can be a complete "
+    "sentence and still not say which product it is about.\n\n"
+    "Rules for the standalone question:\n"
+    "1. Always name the product type from the previous turn, or the exact product the user "
+    "points back to.\n"
+    "2. Keep an earlier constraint (colour, budget, brand) only if the latest question does "
+    "not replace it.\n"
+    "3. One short question in the user's language. No answer, no explanation.\n\n"
     "Examples:\n"
     "History: the user asked for green phones under 50,000 baht.\n"
-    "Latest: 'ร้านมีเสื้อผ้าขายไหม' -> 'ร้านมีเสื้อผ้าขายไหม'\n"
+    "Latest: 'ร้านมีเสื้อผ้าขายไหม' -> NEW\n"
     "History: the user asked about noise-cancelling headphones.\n"
-    "Latest: 'แล้วสีอื่นมีไหม' -> 'หูฟังตัดเสียงรบกวนมีสีอื่นไหม'"
+    "Latest: 'แล้วสีอื่นมีไหม' -> FOLLOW_UP: หูฟังตัดเสียงรบกวนมีสีอื่นไหม\n"
+    "History: the user asked about electric kettles.\n"
+    "Latest: 'อันไหนถูกสุด' -> FOLLOW_UP: กาต้มน้ำไฟฟ้าอันไหนถูกสุด\n"
+    "Latest: 'แล้วรองเท้าล่ะ อันไหนถูกสุด' -> NEW"
 )
+
+FOLLOW_UP_PREFIX = "FOLLOW_UP:"
 
 # ส่งเข้าตัวเขียน query ใหม่แค่ 3 เทิร์นล่าสุด คำตอบเก่าๆ ที่ยาวและเต็มไปด้วยชื่อสินค้า
 # ดึงคำถามใหม่ให้เอนไปหาหมวดเดิม ส่วน chain ที่ตอบผู้ใช้ยังเห็นประวัติเต็มตามเดิม
@@ -124,6 +141,8 @@ class _Session:
     """ประวัติของ session หนึ่ง พร้อมเวลาที่ถูกใช้ล่าสุดไว้ให้ตัวกวาดใช้ตัดสิน"""
 
     messages: list = field(default_factory=list)
+    # สินค้าที่ AI พูดถึงในคำตอบล่าสุด ใช้เป็น context ต่อเมื่อเทิร์นถัดไปถามต่อเรื่องเดิม
+    last_products: list[ProductResult] = field(default_factory=list)
     last_active: float = 0.0
 
 
@@ -220,8 +239,8 @@ class ChatService:
             return "รหัสการสนทนาไม่ถูกต้องค่ะ กรุณาเปิดหน้าแชทใหม่อีกครั้งนะคะ"
         return None
 
-    async def _rewrite_query(self, message: str, chat_history: list) -> str:
-        """เขียนคำถามต่อเนื่องให้ค้นหาได้ด้วยตัวเอง ถ้าทำไม่สำเร็จคืนคำถามเดิม"""
+    async def _rewrite_query(self, message: str, chat_history: list) -> tuple[str, bool]:
+        """คืน (คำที่ใช้ค้น, เป็นคำถามต่อเนื่องไหม) ถ้าทำไม่สำเร็จใช้คำถามเดิม"""
         response = await self._contextualize_chain.ainvoke(
             {"chat_history": chat_history[-REWRITE_HISTORY_MSGS:], "question": message}
         )
@@ -229,11 +248,10 @@ class ChatService:
         usage.add(response)
         usage.log()
 
-        rewritten = response.content.strip()
         # query ที่ถูกตัดกลางประโยคอาจเหลือแต่เงื่อนไขครึ่งเดียว ค้นด้วยคำถามเดิมดีกว่า
-        if usage.truncated or not rewritten:
-            return message
-        return rewritten
+        if usage.truncated:
+            return message, False
+        return self._parse_rewrite(response.content, message)
 
     async def chat(self, request: ChatRequest) -> AsyncGenerator[ChatResponseChunk, None]:
         # ด่านก่อนเสียเงิน: ต้องอยู่ก่อนทุกการเรียก Gemini และก่อนสร้าง session ในหน่วยความจำ
@@ -254,12 +272,16 @@ class ChatService:
 
         # 0. Contextualize user query using chat history
         chat_history = self._session_history(request.session_id)
+        session = self._history[request.session_id]
         search_query = request.message
+        is_follow_up = False
 
         if chat_history:
             try:
-                search_query = await self._rewrite_query(request.message, chat_history)
-                logger.info("Contextualized query: %s", search_query)
+                search_query, is_follow_up = await self._rewrite_query(
+                    request.message, chat_history
+                )
+                logger.info("Contextualized query (follow_up=%s): %s", is_follow_up, search_query)
             except Exception:
                 logger.exception("Error contextualizing query")
 
@@ -269,6 +291,8 @@ class ChatService:
         # เท่ากับบอกผู้ใช้เต็มปากว่าร้านไม่มีของ ทั้งที่แค่ Qdrant ล่มชั่วคราว
         try:
             products: list[ProductResult] = await self._retrieve(request.message, search_query)
+            if is_follow_up:
+                products = self._with_previous(products, session.last_products)
             context = self._build_context(products)
         except Exception:
             logger.exception("Error retrieving products")
@@ -344,11 +368,33 @@ class ChatService:
                 chat_history.append(HumanMessage(content=request.message))
                 chat_history.append(AIMessage(content=reply_content))
 
+                mentioned = set(self._mentioned_product_ids(products, reply_content))
+                if mentioned:
+                    session.last_products = [p for p in products if p.product_id in mentioned]
+                elif not is_follow_up:
+                    # เปลี่ยนเรื่องแล้วไม่เจอสินค้า ถ้าไม่ล้าง เทิร์นถัดไปจะได้ของเรื่องเก่ากลับมา
+                    session.last_products = []
+
                 # Trim history to prevent token overflow
                 # ตัดในที่ เพื่อให้ยังเป็น list เดียวกับที่ _Session ถืออยู่
                 max_msgs = settings.CONVERSATION_MAX_HISTORY * 2
                 if len(chat_history) > max_msgs:
                     del chat_history[:-max_msgs]
+
+    @staticmethod
+    def _parse_rewrite(output: str, message: str) -> tuple[str, bool]:
+        """แปลงคำตอบของตัวเขียนคำถามใหม่เป็น (คำที่ใช้ค้น, เป็นคำถามต่อเนื่องไหม)
+
+        อะไรที่ไม่ใช่ FOLLOW_UP ใช้คำถามที่ผู้ใช้พิมพ์ทั้งหมด รวมถึงกรณีที่โมเดลตอบผิดรูปแบบ
+        เพราะข้อความที่ไม่รู้ว่าคืออะไรไม่ควรถูกเอาไปค้นหรือดึงสินค้าของเรื่องเดิมกลับมา
+        """
+        output = output.strip()
+        if output.startswith(FOLLOW_UP_PREFIX):
+            query = output.removeprefix(FOLLOW_UP_PREFIX).strip()
+            return query or message, True
+        if output != "NEW":
+            logger.warning("Unexpected rewriter output: %r", output[:200])
+        return message, False
 
     async def _retrieve(self, raw_query: str, search_query: str) -> list[ProductResult]:
         """ค้นด้วยคำถามที่เขียนใหม่ และค้นด้วยคำถามดิบที่ผู้ใช้พิมพ์ควบคู่กันไป
@@ -407,6 +453,22 @@ class ChatService:
                 elif p.relevance_score > seen.relevance_score:
                     seen.relevance_score = p.relevance_score
         return order[:limit]
+
+    @staticmethod
+    def _with_previous(
+        products: list[ProductResult], previous: list[ProductResult]
+    ) -> list[ProductResult]:
+        """ต่อท้ายด้วยสินค้าที่เพิ่งแนะนำไปในเทิร์นก่อน สำหรับคำถามอย่าง "รุ่นไหนถูกที่สุด"
+
+        ผลค้นหาอย่างเดียวไม่พอ เพราะคำถามดิบที่ไม่มีชื่อสินค้าดึงของหมวดอื่นมาแย่งที่ไปเกือบครึ่ง
+        รุ่นที่ถูกที่สุดจึงอาจตกไป และถ้าตัวเขียนคำถามใหม่ทำหัวข้อหาย ก็จะไม่เหลือสินค้าที่คุยกันอยู่เลย
+        ตัวที่ค้นเจอซ้ำใช้ข้อมูลจากผลค้นหา เพราะราคาใหม่กว่าของที่จำไว้
+        """
+        found = {p.product_id for p in products}
+        carried = [p for p in previous if p.product_id not in found][: settings.RAG_TOP_K]
+        if carried:
+            logger.info("Carried over from previous turn: %s", ChatService._format_hits(carried))
+        return products + carried
 
     @staticmethod
     def _mentioned_product_ids(products: list[ProductResult], reply: str) -> list[int]:

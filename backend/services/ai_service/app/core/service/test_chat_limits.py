@@ -33,7 +33,7 @@ class FakeGemini(BaseChatModel):
 
     calls: list = []
     answer_finish: str = "STOP"
-    rewrite_text: str = "คำถามที่เขียนใหม่"
+    rewrite_text: str = "FOLLOW_UP: คำถามที่เขียนใหม่"
     rewrite_finish: str = "STOP"
     answer_error: Exception | None = None
 
