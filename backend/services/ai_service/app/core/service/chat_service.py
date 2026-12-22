@@ -6,7 +6,7 @@ import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import AsyncGenerator
+from typing import AsyncGenerator, AsyncIterator, TypeVar
 
 from google.api_core.exceptions import ResourceExhausted
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -24,6 +24,8 @@ from app.core.port.vector_store_port import VectorStorePort
 from app.core.service.daily_cap import DailyCap
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 SYSTEM_TEMPLATE = (
     "คุณเป็นผู้ช่วย AI ของร้านค้าออนไลน์ 'อนันตา' "
@@ -95,6 +97,25 @@ QUOTA_MESSAGE = (
     "ถ้ายังไม่ได้ แสดงว่าโควตาทดลองของวันนี้หมดแล้ว กลับมาใหม่พรุ่งนี้ได้เลยค่ะ"
 )
 TRUNCATED_NOTICE = "คำตอบยาวเกินกำหนดจึงแสดงได้ไม่ครบ ลองถามให้เจาะจงขึ้น หรือถามทีละเรื่องนะคะ"
+
+# ปิด retry ของ google-api-core ซึ่งเป็นค่าเริ่มต้นที่ซ่อนอยู่ใต้ LangChain
+# เจอ 503 แล้วมันยิงซ้ำเงียบๆ (log แค่ระดับ DEBUG) ได้นาน 10 นาที แชทจึงค้างและโควตาต่อนาทีหมดไปด้วย
+# max_retries กับ timeout ของ ChatGoogleGenerativeAI แก้ไม่ได้ เพราะรุ่น 2.0.7 ไม่ได้เอาไปใช้กับโมเดลแชท
+# ที่เหลือคือ retry ของ LangChain ซึ่งยิงรวมไม่เกิน 2 ครั้งและ log WARNING ก่อนยิงซ้ำ
+NO_HIDDEN_RETRY = {"retry": None}
+
+
+async def _with_idle_timeout(stream: AsyncIterator[T], seconds: float) -> AsyncIterator[T]:
+    """ส่งต่อทุกชิ้นจาก stream แต่โยน TimeoutError ถ้าต้องรอชิ้นถัดไป (รวมชิ้นแรก) นานเกินกำหนด"""
+    while True:
+        try:
+            async with asyncio.timeout(seconds):
+                item = await stream.__anext__()
+        except StopAsyncIteration:
+            return
+        except TimeoutError as e:
+            raise TimeoutError(f"Gemini sent nothing for {seconds:g}s") from e
+        yield item
 
 
 @dataclass
@@ -183,7 +204,7 @@ class ChatService:
         )
 
         # RAG chain: prompt -> LLM -> parse output
-        self._chain = self._prompt | self._llm
+        self._chain = self._prompt | self._llm.bind(**NO_HIDDEN_RETRY)
 
         # Contextualize query prompt
         self._contextualize_prompt = ChatPromptTemplate.from_messages(
@@ -193,7 +214,9 @@ class ChatService:
                 ("human", "{question}"),
             ]
         )
-        self._contextualize_chain = self._contextualize_prompt | self._rewriter_llm
+        self._contextualize_chain = self._contextualize_prompt | self._rewriter_llm.bind(
+            **NO_HIDDEN_RETRY
+        )
 
         # In-memory conversation history per session (เรียงจากตัวที่ไม่ได้ใช้นานสุด -> ตัวล่าสุด)
         self._history: OrderedDict[str, _Session] = OrderedDict()
@@ -241,9 +264,10 @@ class ChatService:
 
     async def _rewrite_query(self, message: str, chat_history: list) -> tuple[str, bool]:
         """คืน (คำที่ใช้ค้น, เป็นคำถามต่อเนื่องไหม) ถ้าทำไม่สำเร็จใช้คำถามเดิม"""
-        response = await self._contextualize_chain.ainvoke(
-            {"chat_history": chat_history[-REWRITE_HISTORY_MSGS:], "question": message}
-        )
+        async with asyncio.timeout(settings.CHAT_REWRITE_TIMEOUT_SECONDS):
+            response = await self._contextualize_chain.ainvoke(
+                {"chat_history": chat_history[-REWRITE_HISTORY_MSGS:], "question": message}
+            )
         usage = _GeminiUsage("rewrite")
         usage.add(response)
         usage.log()
@@ -309,12 +333,15 @@ class ChatService:
 
         # 5. Invoke LangChain chain
         try:
-            async for chunk in self._chain.astream(
+            stream = self._chain.astream(
                 {
                     "context": context,
                     "chat_history": chat_history,
                     "question": request.message,
                 }
+            )
+            async for chunk in _with_idle_timeout(
+                stream, settings.CHAT_ANSWER_IDLE_TIMEOUT_SECONDS
             ):
                 usage.add(chunk)
                 if chunk.content:

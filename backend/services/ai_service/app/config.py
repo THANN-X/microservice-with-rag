@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     # ไม่งั้น token หมดตั้งแต่ตอนคิด แล้วได้คำตอบว่าง
     CHAT_ANSWER_MAX_TOKENS: int = Field(default=1024, gt=0)
     CHAT_REWRITE_MAX_TOKENS: int = Field(default=256, gt=0)
+    # เวลารอ Gemini (วินาที) หมดแล้วเลิกรอ ผู้ใช้จึงเห็นข้อความแจ้งแทนหน้าแชทที่ค้าง
+    # REWRITE: เวลารวมของการเขียนคำค้นใหม่ หมดแล้วใช้คำถามเดิมค้นต่อ
+    # ANSWER_IDLE: เวลารอข้อความชิ้นแรกและระหว่างชิ้น ไม่ใช่เวลารวม คำตอบยาวที่ยังไหลอยู่จึงไม่โดนตัด
+    # รวมกันแล้วต้องน้อยกว่า chatStreamTimeout ของ BFF (2 นาที) ไม่งั้น BFF ตัดก่อนด้วยข้อความของมันเอง
+    CHAT_REWRITE_TIMEOUT_SECONDS: float = Field(default=8, gt=0)
+    CHAT_ANSWER_IDLE_TIMEOUT_SECONDS: float = Field(default=15, gt=0)
 
     # Conversation memory
     CONVERSATION_MAX_HISTORY: int = 10

@@ -356,6 +356,8 @@ services:
       - CHAT_DAILY_TOTAL_LIMIT=${CHAT_DAILY_TOTAL_LIMIT:-200}
       - CHAT_ANSWER_MAX_TOKENS=${CHAT_ANSWER_MAX_TOKENS:-1024}
       - CHAT_REWRITE_MAX_TOKENS=${CHAT_REWRITE_MAX_TOKENS:-256}
+      - CHAT_REWRITE_TIMEOUT_SECONDS=${CHAT_REWRITE_TIMEOUT_SECONDS:-8}
+      - CHAT_ANSWER_IDLE_TIMEOUT_SECONDS=${CHAT_ANSWER_IDLE_TIMEOUT_SECONDS:-15}
     # WHY path นี้? image รันเป็น user app (ไม่ใช่ root) และตั้ง HF_HOME ไว้ที่นี่
     #     ยังใช้ volume เดิม (โมเดลที่โหลดไว้ไม่หาย) ส่วนเจ้าของไฟล์ ai-cache-init แก้ให้ก่อน start
     volumes:

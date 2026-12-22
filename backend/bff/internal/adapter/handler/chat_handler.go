@@ -18,6 +18,8 @@ const (
 	// chatStreamTimeout เวลาสูงสุดของคำตอบหนึ่งครั้ง นับจากเริ่ม stream
 	// WHY 2 นาที? คำตอบ RAG ปกติจบใน 10-60 วินาที → เผื่อ 2 เท่า
 	//   ถ้า ai_service ค้าง (ไม่ส่ง chunk และไม่ปิด stream) จะถูกตัดที่นี่ แทนที่จะค้าง goroutine + gRPC stream ตลอดไป
+	// NOTE: ต้องมากกว่าเวลาที่ ai_service รอ Gemini (CHAT_REWRITE_TIMEOUT_SECONDS + CHAT_ANSWER_IDLE_TIMEOUT_SECONDS
+	//   = 23s) มาก ๆ ไม่งั้นผู้ใช้เห็น "AI response timed out" แทนข้อความของ ai_service
 	chatStreamTimeout = 2 * time.Minute
 
 	// chatHeartbeatInterval ส่ง SSE comment (": ping") ทุกช่วงนี้ตอน upstream เงียบ
