@@ -52,6 +52,18 @@
 
 The project is a study in real-world distributed-system concerns: eventual consistency, transactional messaging, service isolation by database, and clean, testable architecture.
 
+### The AI assistant in action
+
+![Recording of the AI chat: it recommends headphones, finds the cheapest one when asked "which one is cheapest?", then switches to kettles. Each answer shows product cards.](.github/assets/ai-chat-demo.gif)
+
+A real session at normal speed, with live catalog data and Gemini answers:
+
+1. *"Recommend some headphones"* (แนะนำหูฟังหน่อย): the answer lists headphones that are in the catalog, with product cards.
+2. *"Which one is cheapest?"* (แล้วรุ่นไหนถูกที่สุด): the question never says "headphones", but the assistant [keeps the topic](#-how-the-rag-assistant-works).
+3. *"Do you have kettles?"* (มีกาต้มน้ำไหม): it moves to the new topic without mixing in headphones.
+
+The chat runs on Gemini's free tier, so a live demo can be slow or unavailable at times. It then shows a message instead of hanging.
+
 ---
 
 ## ✨ Key Features
