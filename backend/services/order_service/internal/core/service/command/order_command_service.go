@@ -427,7 +427,7 @@ func (s *orderCommandService) preparePayment(ctx context.Context, orderID string
 			return nil
 		}
 
-		payment = domain.NewPayment(orderID, customerID, order.TotalAmount, "THB", "STUB", method)
+		payment = domain.NewPayment(orderID, customerID, order.TotalAmount, "THB", s.paymentGateway.Name(), method)
 		if err := s.paymentRepo.Create(txCtx, payment); err != nil {
 			logs.Error(err)
 			return errs.NewUnexpectedError()

@@ -54,6 +54,10 @@ type WebhookEvent struct {
 }
 
 type PaymentGateway interface {
+	// Name ชื่อ gateway ที่บันทึกลง payment record เช่น "STRIPE" หรือ "STUB"
+	// WHY? ดูจาก DB แล้วต้องรู้ว่าเงินก้อนนี้ผ่าน Stripe จริงหรือของจำลอง (ใช้ตอนตรวจยอดและคืนเงิน)
+	Name() string
+
 	Charge(ctx context.Context, req *ChargeRequest) (*ChargeResponse, error)
 
 	// VerifyWebhook ตรวจสอบ signature ก่อน parse payload

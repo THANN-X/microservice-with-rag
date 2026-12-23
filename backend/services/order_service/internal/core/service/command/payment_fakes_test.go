@@ -136,6 +136,8 @@ type fakeGateway struct {
 	refunds   []string
 }
 
+func (g *fakeGateway) Name() string { return "FAKE" }
+
 func (g *fakeGateway) mustBeOutsideTx(call string) {
 	if g.db.inTx {
 		g.t.Errorf("gateway %s called inside a DB transaction: the order row stays locked while waiting for the network", call)

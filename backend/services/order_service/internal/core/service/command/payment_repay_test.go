@@ -35,6 +35,10 @@ func TestPay_FirstTime_WaitsForPayment(t *testing.T) {
 	if len(f.gw.amounts) != 1 || f.gw.amounts[0] != 1500 {
 		t.Errorf("charged %v, want [1500]", f.gw.amounts)
 	}
+	// ต้องเป็นชื่อ gateway ที่ใช้จริง ไม่ใช่ค่าตายตัว ไม่งั้นดูจาก DB ไม่ออกว่าเงินผ่าน Stripe หรือของจำลอง
+	if f.db.payment.Gateway != "FAKE" {
+		t.Errorf("payment gateway %q, want FAKE", f.db.payment.Gateway)
+	}
 }
 
 func TestPay_GatewayDown_MarksFailedAndCanRetry(t *testing.T) {
