@@ -23,6 +23,13 @@ const categoryStyles = [
   { bg: "bg-on-surface",  text: "text-on-surface",  hover: "group-hover:bg-on-surface" },
 ];
 
+// WHY render ตอนมีคนเปิด ไม่สร้างไว้ตอน build?
+//   ตอน build ใน Docker ยังไม่มี BFF ให้เรียก → หน้าที่สร้างไว้จะไม่มีสินค้าเลย
+//   หน้าที่สร้างใหม่ทีหลังก็เขียนทับไฟล์นั้นไม่ได้ เพราะไฟล์ใน image เป็นของ root แต่แอปรันเป็น node
+//   → เก็บได้แค่ใน memory พอ restart คนแรกที่เข้ามาจะเห็นร้านว่าง
+//   ข้อมูลยังถูก cache 60 วินาทีที่ fetch ใน server-fetch.ts (เก็บใน .next/cache ที่เขียนได้) จึงไม่ยิง BFF ทุก request
+export const dynamic = "force-dynamic";
+
 export default async function HomePage() {
   const [productsRes, categories] = await Promise.all([
     serverFetchProducts({ page: 1, limit: APP_CONFIG.PAGINATION.SHOP_HOME_FEATURED }),
