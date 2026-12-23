@@ -42,9 +42,13 @@ type variantDoc struct {
 	IsActive   bool           `bson:"is_active"`
 	ImageURLs  []string       `bson:"image_urls"`
 	Attributes []attributeDoc `bson:"attributes"`
-	// UpdatedAt = OccurredAt ของ event ล่าสุดที่แก้ variant นี้ — ใช้เป็น Timestamp Guard
+	// OccurredAt ของ event ล่าสุดที่แก้แต่ละเรื่อง — ใช้เป็น Timestamp Guard
 	// กัน event เก่าที่หลงมาทีหลัง (out-of-order) มาทับค่าที่ใหม่กว่า
-	UpdatedAt time.Time `bson:"updated_at,omitempty"`
+	// WHY แยกช่องละเรื่อง? — ถ้าใช้ช่องเดียวร่วมกัน event stock ที่ใหม่กว่านิดเดียวจะทำให้ราคาใหม่ถูกปัดทิ้ง
+	// NOTE: document เก่ามี updated_at ช่องเดียว ไม่ใช้แล้ว ช่องใหม่ที่ยังไม่มีถือว่ารับ event ได้
+	PriceUpdatedAt  time.Time `bson:"price_updated_at,omitempty"`
+	StockUpdatedAt  time.Time `bson:"stock_updated_at,omitempty"`
+	ActiveUpdatedAt time.Time `bson:"active_updated_at,omitempty"`
 }
 
 type categoryDoc struct {
@@ -156,22 +160,24 @@ func (r *catalogRepository) UpdateInfo(ctx context.Context, productID uint, name
 	return nil
 }
 
-func (r *catalogRepository) UpdateVariantPrice(ctx context.Context, productID uint, variantID uint, newPrice float64, occurredAt time.Time) error {
+// setVariantField ตั้งค่า field เดียวของ variant เฉพาะเมื่อ event ใหม่กว่าครั้งล่าสุดที่แก้ field นั้น
+// guardField คือช่องเวลาของ field นั้นเอง ห้ามใช้ร่วมกับ field อื่น (ดู variantDoc)
+func (r *catalogRepository) setVariantField(ctx context.Context, productID, variantID uint, field string, value any, guardField string, occurredAt time.Time) error {
 	filter := bson.M{"product_id": productID, "is_deleted": false}
 	update := bson.M{
 		"$set": bson.M{
-			"variants.$[elem].price":      newPrice,
-			"variants.$[elem].updated_at": occurredAt,
-			"updated_at":                  time.Now(),
+			"variants.$[elem]." + field:      value,
+			"variants.$[elem]." + guardField: occurredAt,
+			"updated_at":                     time.Now(),
 		},
 	}
-	// Timestamp Guard: แก้เฉพาะ variant ที่ updated_at เก่ากว่า event (หรือยังไม่เคยมี) → ปัด event เก่าที่มาช้าทิ้ง
+	// Timestamp Guard: แก้เฉพาะ variant ที่ช่องเวลาเก่ากว่า event (หรือยังไม่เคยมี) → ปัด event เก่าที่มาช้าทิ้ง
 	opts := options.Update().SetArrayFilters(options.ArrayFilters{
 		Filters: []interface{}{bson.M{
 			"elem.variant_id": variantID,
 			"$or": []bson.M{
-				{"elem.updated_at": bson.M{"$exists": false}},
-				{"elem.updated_at": bson.M{"$lt": occurredAt}},
+				{"elem." + guardField: bson.M{"$exists": false}},
+				{"elem." + guardField: bson.M{"$lt": occurredAt}},
 			},
 		}},
 	})
@@ -182,9 +188,13 @@ func (r *catalogRepository) UpdateVariantPrice(ctx context.Context, productID ui
 	}
 	if result.MatchedCount == 0 {
 		// ไม่เจอ product document — event อาจมาก่อน PRODUCT_CREATED (gap) → log ไว้ตรวจสอบ ไม่ block partition
-		logs.Warn(fmt.Sprintf("catalog: UpdateVariantPrice no matching product (gap?) product_id=%d variant_id=%d", productID, variantID))
+		logs.Warn(fmt.Sprintf("catalog: set variant %s no matching product (gap?) product_id=%d variant_id=%d", field, productID, variantID))
 	}
 	return nil
+}
+
+func (r *catalogRepository) UpdateVariantPrice(ctx context.Context, productID uint, variantID uint, newPrice float64, occurredAt time.Time) error {
+	return r.setVariantField(ctx, productID, variantID, "price", newPrice, "price_updated_at", occurredAt)
 }
 
 func (r *catalogRepository) AddVariant(ctx context.Context, productID uint, variant domain.EmbeddedVariant) error {
@@ -205,34 +215,7 @@ func (r *catalogRepository) AddVariant(ctx context.Context, productID uint, vari
 }
 
 func (r *catalogRepository) UpdateVariantStock(ctx context.Context, productID uint, variantID uint, newStock int, occurredAt time.Time) error {
-	filter := bson.M{"product_id": productID, "is_deleted": false}
-	update := bson.M{
-		"$set": bson.M{
-			"variants.$[elem].stock":      newStock,
-			"variants.$[elem].updated_at": occurredAt,
-			"updated_at":                  time.Now(),
-		},
-	}
-	// Timestamp Guard: แก้เฉพาะ variant ที่ updated_at เก่ากว่า event (หรือยังไม่เคยมี) → ปัด event เก่าที่มาช้าทิ้ง
-	opts := options.Update().SetArrayFilters(options.ArrayFilters{
-		Filters: []interface{}{bson.M{
-			"elem.variant_id": variantID,
-			"$or": []bson.M{
-				{"elem.updated_at": bson.M{"$exists": false}},
-				{"elem.updated_at": bson.M{"$lt": occurredAt}},
-			},
-		}},
-	})
-
-	result, err := r.col.UpdateOne(ctx, filter, update, opts)
-	if err != nil {
-		return err
-	}
-	if result.MatchedCount == 0 {
-		// ไม่เจอ product document — event อาจมาก่อน PRODUCT_CREATED (gap) → log ไว้ตรวจสอบ ไม่ block partition
-		logs.Warn(fmt.Sprintf("catalog: UpdateVariantStock no matching product (gap?) product_id=%d variant_id=%d", productID, variantID))
-	}
-	return nil
+	return r.setVariantField(ctx, productID, variantID, "stock", newStock, "stock_updated_at", occurredAt)
 }
 
 func (r *catalogRepository) MarkDeleted(ctx context.Context, productID uint) error {
@@ -329,33 +312,7 @@ func (r *catalogRepository) SetActive(ctx context.Context, productID uint, activ
 
 // SetVariantActive ตั้ง is_active ระดับ variant (ใช้ arrayFilters)
 func (r *catalogRepository) SetVariantActive(ctx context.Context, productID uint, variantID uint, active bool, occurredAt time.Time) error {
-	filter := bson.M{"product_id": productID, "is_deleted": false}
-	update := bson.M{
-		"$set": bson.M{
-			"variants.$[elem].is_active":  active,
-			"variants.$[elem].updated_at": occurredAt,
-			"updated_at":                  time.Now(),
-		},
-	}
-	// Timestamp Guard: แก้เฉพาะ variant ที่ updated_at เก่ากว่า event (หรือยังไม่เคยมี) → ปัด event เก่าที่มาช้าทิ้ง
-	opts := options.Update().SetArrayFilters(options.ArrayFilters{
-		Filters: []interface{}{bson.M{
-			"elem.variant_id": variantID,
-			"$or": []bson.M{
-				{"elem.updated_at": bson.M{"$exists": false}},
-				{"elem.updated_at": bson.M{"$lt": occurredAt}},
-			},
-		}},
-	})
-	result, err := r.col.UpdateOne(ctx, filter, update, opts)
-	if err != nil {
-		return err
-	}
-	if result.MatchedCount == 0 {
-		// ไม่เจอ product document — event อาจมาก่อน PRODUCT_CREATED (gap) → log ไว้ตรวจสอบ ไม่ block partition
-		logs.Warn(fmt.Sprintf("catalog: SetVariantActive no matching product (gap?) product_id=%d variant_id=%d", productID, variantID))
-	}
-	return nil
+	return r.setVariantField(ctx, productID, variantID, "is_active", active, "active_updated_at", occurredAt)
 }
 
 func (r *catalogRepository) FindByProductID(ctx context.Context, productID uint) (*domain.CatalogProduct, error) {
