@@ -24,7 +24,7 @@
 //   ProductActiveChangedEvent        → SetActive
 //   ProductVariantActiveChangedEvent → SetVariantActive (Timestamp Guard)
 //
-// Timestamp Guard: event ที่มี OccurredAt เก่ากว่า variant.updated_at จะถูกปัดทิ้ง
+// Timestamp Guard: event ที่มี OccurredAt เก่ากว่าครั้งล่าสุดที่แก้เรื่องเดียวกัน (ราคา / stock / is_active) จะถูกปัดทิ้ง
 // → กัน event ที่มาผิดลำดับ (out-of-order) มาทับค่าที่ใหม่กว่า
 package command
 

@@ -104,13 +104,18 @@ func (s *productCommandService) UpdateProductGeneralInfo(ctx context.Context, us
 			newCategories[i] = domain.Category{ID: id}
 		}
 
-		product.Categories = newCategories // GORM จะ handle replace ให้ถ้าระบุ setup ถูกต้อง
+		product.Categories = newCategories
 		product.UpdatedBy = userID
 
 		// แจ้ง catalog read model ให้ resync category list (ใช้ filter สินค้าตาม category)
 		product.RaiseCategoriesUpdated()
 
-		if err = s.cmdRepo.UpdateProduct(txCtx, product); err != nil {
+		if err = s.cmdRepo.UpdateProductInfo(txCtx, product); err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+
+		if err = s.cmdRepo.SaveDomainEvents(txCtx, product); err != nil {
 			logs.Error(err)
 			return errs.NewUnexpectedError()
 		}
@@ -144,14 +149,13 @@ func (s *productCommandService) UpdateVariantPrice(ctx context.Context, userID u
 			return errs.NewValidationError(err.Error())
 		}
 
-		product.UpdatedBy = userID
+		// เขียนแค่ราคา: variant ที่โหลดมาอาจเก่าไปแล้ว ถ้าเขียนทั้งแถวจะทับสิ่งที่คนอื่นแก้
+		if err := s.cmdRepo.UpdateVariantPrice(txCtx, req.ProductID, req.VariantID, req.NewPrice, userID); err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
 
-		// Save ผ่าน Root aggregate
-		// WHY ส่ง Product ตัวแม่ไป save?
-		//   - GORM cascade update Variant ให้ (ถ้า config Association.Replace ไว้)
-		//   - ซเตรียม SaveDomainEvents จะ Pop + save outbox เพื่อเบลอไปแจ้ง price change
-		// TODO: optimize โดยสร้าง UpdateVariantPrice repo method แยก ถ้าต้องการ SQL targeted update
-		if err := s.cmdRepo.UpdateProduct(txCtx, product); err != nil {
+		if err = s.cmdRepo.SaveDomainEvents(txCtx, product); err != nil {
 			logs.Error(err)
 			return errs.NewUnexpectedError()
 		}
@@ -181,7 +185,7 @@ func (s *productCommandService) DeleteProduct(ctx context.Context, userID uint, 
 		// Domain Logic (Mark Deleted & raise domain event)
 		product.MarkAsDeleted(userID)
 
-		// Soft Delete in DB — repo auto-saves domain events (same as CreateProduct/UpdateProduct)
+		// Soft Delete in DB — repo auto-saves domain events (same as CreateProduct)
 		if err := s.cmdRepo.DeleteProduct(txCtx, product); err != nil {
 			logs.Error(err)
 			return errs.NewUnexpectedError()
@@ -713,7 +717,7 @@ func (s *productCommandService) UpdateProductImages(ctx context.Context, userID 
 
 		product.UpdateProductImages(req.ImageURLs, userID)
 
-		if err = s.cmdRepo.UpdateProduct(txCtx, product); err != nil {
+		if err = s.cmdRepo.UpdateProductImages(txCtx, req.ProductID, req.ImageURLs, userID); err != nil {
 			logs.Error(err)
 			return errs.NewUnexpectedError()
 		}
@@ -748,7 +752,7 @@ func (s *productCommandService) UpdateVariantImages(ctx context.Context, userID 
 			return errs.NewNotFoundError(fmt.Sprintf("variant with ID %d not found in product %d", req.VariantID, req.ProductID))
 		}
 
-		if err = s.cmdRepo.UpdateProduct(txCtx, product); err != nil {
+		if err = s.cmdRepo.UpdateVariantImages(txCtx, req.ProductID, req.VariantID, req.ImageURLs, userID); err != nil {
 			logs.Error(err)
 			return errs.NewUnexpectedError()
 		}

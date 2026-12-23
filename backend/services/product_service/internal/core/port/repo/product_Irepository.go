@@ -13,7 +13,14 @@ type ProductCommandRepository interface {
 	// Product Management
 	CreateProduct(ctx context.Context, product *domain.Product) error
 	GetProductByID(ctx context.Context, id uint) (*domain.Product, error)
-	UpdateProduct(ctx context.Context, product *domain.Product) error
+
+	// แก้สินค้า: แต่ละ method เขียนเฉพาะช่องของตัวเอง จะได้ไม่ทับสิ่งที่คนอื่นแก้พร้อมกัน
+	// caller ต้องเรียก SaveDomainEvents ต่อใน transaction เดียวกัน
+	UpdateProductInfo(ctx context.Context, product *domain.Product) error // ชื่อ, คำอธิบาย, หมวดหมู่
+	UpdateProductImages(ctx context.Context, productID uint, imageURLs []string, updatedBy uint) error
+	UpdateVariantPrice(ctx context.Context, productID, variantID uint, newPrice float64, updatedBy uint) error
+	UpdateVariantImages(ctx context.Context, productID, variantID uint, imageURLs []string, updatedBy uint) error
+
 	// DeleteProduct รับ *domain.Product (ไม่ใช่ id) เพื่อให้ repo auto-save domain events ได้
 	// caller ต้องเรียก product.MarkAsDeleted() ก่อนส่งเข้ามา
 	DeleteProduct(ctx context.Context, product *domain.Product) error

@@ -53,7 +53,8 @@ export class ApiError extends Error {
  */
 async function request<T>(
   url: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  retried = false
 ): Promise<T> {
   const headers: HeadersInit = {
     "Content-Type": "application/json",
@@ -66,10 +67,12 @@ async function request<T>(
   //       ระบุชัดเจนเพื่อให้ refresh_token cookie ถูกส่งไปเสมอ
   const res = await fetch(`${BASE}${url}`, { ...options, headers, credentials: "include" });
 
-  if (res.status === 401 && typeof window !== "undefined") {
+  // Why: เช็ค !retried เพราะ 401 ไม่ได้แปลว่า token หมดอายุเสมอ เช่น กรอกรหัสผ่านเดิมผิดก็ได้ 401
+  //      ถ้า token ใหม่แล้วยัง 401 อยู่ → ปล่อยลงไปโยน error พร้อมข้อความจาก server แทนการยิงวนไม่จบ
+  if (res.status === 401 && !retried && typeof window !== "undefined") {
     const refreshed = await tryRefresh();
     if (refreshed) {
-      return request<T>(url, options);
+      return request<T>(url, options, true);
     }
     // What: refresh ล้มเหลว → ล้าง token ที่หมดอายุออกจาก memory
     // Why:  ไม่ redirect ตรงนี้ — ให้ caller (auth-context / component) จัดการ redirect เอง

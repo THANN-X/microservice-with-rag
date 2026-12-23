@@ -10,6 +10,7 @@ import (
 	"product_service/internal/core/domain"
 	port "product_service/internal/core/port/repo"
 
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 )
 
@@ -185,47 +186,78 @@ func (r *productRepository) GetProductByID(ctx context.Context, id uint) (*domai
 	return productEntity.ToProductDomain(), nil
 }
 
-func (r *productRepository) UpdateProduct(ctx context.Context, product *domain.Product) error {
+// การแก้สินค้าแต่ละอย่างเขียนเฉพาะช่องของตัวเอง
+//
+// WHY ไม่ Save ทั้ง aggregate?
+//   - ค่าที่โหลดมาอาจเก่าไปแล้วตอนบันทึก ถ้าเขียนทุกช่องจะทับสิ่งที่คนอื่นเพิ่งแก้
+//     เช่น แก้รูปแล้วราคาใหม่หาย หรือสินค้าที่เพิ่งซ่อนกลับมาแสดง
+//   - caller ต้องเรียก SaveDomainEvents ต่อใน transaction เดียวกัน
 
-	productEntity := entity.ToProductEntity(product)
-
-	// Omit associations เพราะ Save แบบ eager จะ upsert Variant/Category ทั้งก้อน
-	// ซึ่งอาจลบ Variants ที่ไม่ได้ส่งมา → อันตราย ทำ Associations.Replace แทน
-	result := r.GetDB(ctx).Omit("Variants", "Categories").Save(productEntity)
-
-	if result.Error != nil {
-		return result.Error
+// UpdateProductInfo เขียนชื่อ, คำอธิบาย และหมวดหมู่
+func (r *productRepository) UpdateProductInfo(ctx context.Context, product *domain.Product) error {
+	if err := r.updateProductColumns(ctx, product.ID, map[string]any{
+		"name":        product.Name,
+		"description": product.Description,
+		"updated_by":  product.UpdatedBy,
+	}); err != nil {
+		return err
 	}
 
-	if result.RowsAffected == 0 {
-		return domain.ErrNoDataModified
-	}
 	// Categories ใช้ many2many (join table: product_categories) → Association.Replace ถูกต้อง
 	// Replace จะลบ row ใน join table ทั้งหมดแล้ว insert ชุดใหม่ → ไม่กระทบ category row จริงๆ
 	if product.Categories != nil {
-		if err := r.GetDB(ctx).Model(productEntity).Association("Categories").Replace(productEntity.Categories); err != nil {
+		target := &entity.ProductEntity{Model: gorm.Model{ID: product.ID}}
+		categories := entity.ToProductEntity(product).Categories
+		if err := r.GetDB(ctx).Model(target).Association("Categories").Replace(categories); err != nil {
 			return err
 		}
 	}
 
-	if product.Variants != nil {
-		// Association.Replace manages FK only — it does NOT update non-FK fields (e.g. price, stock)
-		// on existing rows. Use Save per variant to issue a full UPDATE for each row.
-		for i := range productEntity.Variants {
-			if err := r.GetDB(ctx).Save(&productEntity.Variants[i]).Error; err != nil {
-				return err
-			}
-		}
-	}
-
-	product.UpdatedAt = productEntity.UpdatedAt
-
-	// categories อาจเปลี่ยนตอน update → hydrate Name/Slug แล้ว inject ลง ProductCategoriesUpdatedEvent
-	// (ถ้า service ได้ raise event ไว้) เพื่อให้ catalog resync ได้ครบ
+	// hydrate Name/Slug แล้ว inject ลง ProductCategoriesUpdatedEvent (ถ้า service ได้ raise event ไว้)
+	// เพื่อให้ catalog resync ได้ครบ
 	r.loadCategoryNames(ctx, product)
 	product.SyncIDToEvents()
+	return nil
+}
 
-	return r.SaveDomainEvents(ctx, product)
+func (r *productRepository) UpdateProductImages(ctx context.Context, productID uint, imageURLs []string, updatedBy uint) error {
+	return r.updateProductColumns(ctx, productID, map[string]any{
+		"image_urls": pq.StringArray(imageURLs),
+		"updated_by": updatedBy,
+	})
+}
+
+func (r *productRepository) UpdateVariantPrice(ctx context.Context, productID, variantID uint, newPrice float64, updatedBy uint) error {
+	return r.updateVariantColumn(ctx, productID, variantID, "price", newPrice, updatedBy)
+}
+
+func (r *productRepository) UpdateVariantImages(ctx context.Context, productID, variantID uint, imageURLs []string, updatedBy uint) error {
+	return r.updateVariantColumn(ctx, productID, variantID, "image_urls", pq.StringArray(imageURLs), updatedBy)
+}
+
+func (r *productRepository) updateProductColumns(ctx context.Context, productID uint, columns map[string]any) error {
+	result := r.GetDB(ctx).Model(&entity.ProductEntity{}).Where("id = ?", productID).Updates(columns)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return domain.ErrRecordNotFound
+	}
+	return nil
+}
+
+// updateVariantColumn เขียนช่องเดียวของ variant แล้วจดว่าใครแก้ไว้ที่ product (variant ไม่มี updated_by ของตัวเอง)
+func (r *productRepository) updateVariantColumn(ctx context.Context, productID, variantID uint, column string, value any, updatedBy uint) error {
+	result := r.GetDB(ctx).Model(&entity.ProductVariantEntity{}).
+		Where("id = ? AND product_id = ?", variantID, productID).
+		Update(column, value)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return domain.ErrRecordNotFound
+	}
+	return r.updateProductColumns(ctx, productID, map[string]any{"updated_by": updatedBy})
 }
 
 func (r *productRepository) DeleteProduct(ctx context.Context, product *domain.Product) error {
