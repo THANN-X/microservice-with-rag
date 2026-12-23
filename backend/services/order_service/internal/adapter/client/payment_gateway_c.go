@@ -18,6 +18,8 @@ func NewStubPaymentGateway() gateway.PaymentGateway {
 	return &StubPaymentGateway{}
 }
 
+func (g *StubPaymentGateway) Name() string { return "STUB" }
+
 // Charge จำลองการ charge เงิน — always returns SUCCESS
 func (g *StubPaymentGateway) Charge(_ context.Context, _ *gateway.ChargeRequest) (*gateway.ChargeResponse, error) {
 	return &gateway.ChargeResponse{

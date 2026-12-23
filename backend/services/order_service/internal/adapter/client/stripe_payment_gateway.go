@@ -65,6 +65,8 @@ func NewStripeGateway(secretKey, webhookSecret string) gateway.PaymentGateway {
 	}
 }
 
+func (g *StripeGateway) Name() string { return "STRIPE" }
+
 // toSatang แปลงบาทเป็นสตางค์ (หน่วยที่ Stripe รับ)
 // WHY ต้องปัดเศษ? float เก็บ 19.99 ไม่ตรงเป๊ะ: 19.99*100 = 1998.9999… → int64() ตัดทิ้งเหลือ 1998
 func toSatang(baht float64) int64 {
