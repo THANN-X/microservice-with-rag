@@ -132,8 +132,13 @@ func (r *orderHistoryRepository) UpdateStatus(ctx context.Context, orderID strin
 	return nil
 }
 
+// MarkCancelled ปิด order พร้อมเหตุผล ถ้า order ถูกยกเลิกไปแล้วจะไม่แก้อะไร
+//
+// WHY เก็บเหตุผลแรก?
+//   - order ใบเดียวมี event ยกเลิกได้ 2 ใบ: ลูกค้ายกเลิกตอน PENDING แล้วผลจอง stock สำเร็จตามมา
+//     order_service จะส่ง ORDER_CANCELLED อีกใบเพื่อคืน stock ซึ่งไม่ใช่เหตุผลที่ order ถูกยกเลิก
 func (r *orderHistoryRepository) MarkCancelled(ctx context.Context, orderID string, reason string) error {
-	filter := bson.M{"order_id": orderID}
+	filter := bson.M{"order_id": orderID, "status": bson.M{"$ne": "CANCELLED"}}
 	update := bson.M{
 		"$set": bson.M{
 			"status":        "CANCELLED",
@@ -146,7 +151,16 @@ func (r *orderHistoryRepository) MarkCancelled(ctx context.Context, orderID stri
 	if err != nil {
 		return err
 	}
-	if result.MatchedCount == 0 {
+	if result.MatchedCount > 0 {
+		return nil
+	}
+
+	// ไม่มีอะไรให้แก้: ถูกยกเลิกไปแล้ว (ปกติ) หรือยังไม่มี order นี้ (ต้อง error ให้ consumer retry)
+	count, err := r.col.CountDocuments(ctx, bson.M{"order_id": orderID})
+	if err != nil {
+		return err
+	}
+	if count == 0 {
 		return errs.NewNotFoundError("order not found in history")
 	}
 	return nil
