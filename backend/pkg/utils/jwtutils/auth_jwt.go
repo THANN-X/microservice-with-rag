@@ -67,8 +67,15 @@ func (j *JWTService) ValidateToken(tokenString string) (*JwtCustomClaims, error)
 		return []byte(j.SecretKey), nil
 	})
 
-	if claims, ok := token.Claims.(*JwtCustomClaims); ok && token.Valid {
-		return claims, nil
+	// WHY เช็ค err ก่อนแตะ token? — token ที่แกะไม่ออก (เช่น "abc") ทำให้ jwt คืน token เป็น nil
+	// ถ้าอ่าน token.Claims เลยจะ panic และไม่มี recover → service ดับจาก request เดียว
+	if err != nil {
+		return nil, err
 	}
-	return nil, err
+
+	claims, ok := token.Claims.(*JwtCustomClaims)
+	if !ok || !token.Valid {
+		return nil, jwt.ErrTokenInvalidClaims
+	}
+	return claims, nil
 }
