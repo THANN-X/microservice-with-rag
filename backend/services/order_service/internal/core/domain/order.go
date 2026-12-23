@@ -333,7 +333,8 @@ func (o *Order) MarkPaymentFailed(reason string) error {
 // Cancel transitions order ไปยัง CANCELLED status
 //
 // WHY logic แตกต่างตาม current status?
-//   - PENDING cancel: stock ยังไม่ confirmed reserved → cancel ปลอดภัย ไม่ต้อง compensate
+//   - PENDING cancel: stock ยังไม่ confirmed reserved → ไม่ต้อง compensate
+//     แต่ต้อง raise OrderReservationFailedEvent ให้ order_history รู้ ไม่งั้นค้าง "รอดำเนินการ"
 //     NOTE: Race condition: ถ้า product_service reserve สำเร็จหลังจากเรา cancel แล้ว  →
 //     message handler จะตรวจจับและ call RequestStockRelease() เพื่อ compensate ทีหลัง
 //   - CONFIRMED cancel: stock ถูก reserve ยืนยันแล้ว → ต้อง raise OrderCancelledEvent
@@ -348,11 +349,9 @@ func (o *Order) Cancel(reason string) error {
 		return ErrCannotCancelCompletedOrder
 
 	case OrderStatusPending:
-		// Stock ยังไม่ได้รับการยืนยัน → cancel ปลอดภัย ไม่ต้อง compensate
+		// Stock ยังไม่ได้รับการยืนยัน → แจ้งสถานะอย่างเดียว ไม่สั่งคืน stock
 		// ดู RequestStockRelease() สำหรับกรณี race condition
-		o.Status = OrderStatusCancelled
-		o.UpdatedAt = time.Now()
-		return nil
+		return o.failReservation(reason)
 
 	case OrderStatusConfirmed, OrderStatusAwaitingPayment, OrderStatusPaid:
 		// Stock ถูก reserve แล้ว → ต้องส่ง compensation event เพื่อ release stock
@@ -384,7 +383,7 @@ func (o *Order) Cancel(reason string) error {
 // Flow:
 //
 //	T0: PlaceOrder → PENDING → OrderCreatedEvent published
-//	T1: Customer cancels → CANCELLED (no compensation event, stock not confirmed reserved)
+//	T1: Customer cancels → CANCELLED + OrderReservationFailedEvent (no compensation, stock not confirmed reserved)
 //	T2: StockReservedEvent SUCCESS arrives → message handler เรียก RequestStockRelease()
 //	T3: OrderCancelledEvent published → product_service releases stock
 func (o *Order) RequestStockRelease() {

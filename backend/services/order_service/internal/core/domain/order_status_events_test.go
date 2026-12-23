@@ -200,3 +200,28 @@ func TestCancel_StillRaisesOrderCancelled(t *testing.T) {
 		t.Error("OrderCancelledEvent ไม่มี Items — product_service จะไม่รู้ว่าต้องคืน stock ตัวไหน")
 	}
 }
+
+// ยกเลิกตอน PENDING ก็ต้องบอก order_history ไม่งั้นลูกค้าเห็น "รอดำเนินการ" ค้างไปตลอด
+func TestCancel_PendingRaisesReservationFailed(t *testing.T) {
+	order := newTestOrder(t)
+
+	if err := order.Cancel("ลูกค้าเปลี่ยนใจ"); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if order.Status != OrderStatusCancelled {
+		t.Errorf("status = %q, want %q", order.Status, OrderStatusCancelled)
+	}
+
+	evts := order.PopDomainEvents()
+	if len(evts) != 1 {
+		t.Fatalf("จำนวน event = %d, want 1", len(evts))
+	}
+	evt, ok := evts[0].(*events.OrderReservationFailedEvent)
+	if !ok {
+		// ห้ามเป็น OrderCancelledEvent — stock ยังไม่ถูกยืนยันว่าจอง ถ้าสั่งคืนตอนนี้ของจะงอก
+		t.Fatalf("event type = %T, want *events.OrderReservationFailedEvent", evts[0])
+	}
+	if evt.OrderID != order.ID || evt.CustomerID != order.CustomerID || evt.Reason != "ลูกค้าเปลี่ยนใจ" {
+		t.Errorf("event = %+v, want order %s with the customer's own reason", evt, order.ID)
+	}
+}

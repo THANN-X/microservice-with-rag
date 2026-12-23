@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"order_service/internal/core/domain"
+	repo "order_service/internal/core/port/repo"
+	dto "order_service/internal/core/port/service/dto"
+	"slices"
 	"testing"
 )
 
@@ -78,3 +81,37 @@ func TestCancel_Twice_SecondIsRefusedAndRefundStaysRequested(t *testing.T) {
 	}
 	f.want(domain.OrderStatusCancelled, domain.PaymentStatusRefundPending, "ORDER_CANCELLED")
 }
+
+// ยกเลิกก่อนรู้ผลจอง stock แล้วค่อยมีคำตอบมาทีหลัง: ต้องคืน stock เฉพาะตอนที่จองสำเร็จจริง
+func TestCancel_PendingOrder_ThenLateStockResult(t *testing.T) {
+	cases := map[string][]string{
+		"FAILED":  {"ORDER_RESERVATION_FAILED"},
+		"SUCCESS": {"ORDER_RESERVATION_FAILED", "ORDER_CANCELLED"},
+	}
+	for result, wantEvents := range cases {
+		t.Run(result, func(t *testing.T) {
+			f := newPaymentFixture(t, domain.OrderStatusPending, "")
+			f.svc.inboxRepo = noInbox{}
+			if err := f.cancel(); err != nil {
+				t.Fatalf("cancel: %v", err)
+			}
+			if err := f.svc.HandleStockResult(context.Background(), &dto.HandleStockResultReq{
+				MessageID: "m-1", OrderID: testOrderID, Status: result,
+			}); err != nil {
+				t.Fatalf("HandleStockResult: %v", err)
+			}
+			if f.db.order.Status != domain.OrderStatusCancelled {
+				t.Errorf("order status %s, want CANCELLED", f.db.order.Status)
+			}
+			if !slices.Equal(f.db.events, wantEvents) {
+				t.Errorf("events %v, want %v", f.db.events, wantEvents)
+			}
+		})
+	}
+}
+
+// noInbox: ไม่เคยเห็น message ไหนมาก่อน
+type noInbox struct{ repo.InboxRepository }
+
+func (noInbox) HasProcessedMessage(context.Context, string) (bool, error)      { return false, nil }
+func (noInbox) SaveProcessedMessage(context.Context, *domain.InboxEvent) error { return nil }

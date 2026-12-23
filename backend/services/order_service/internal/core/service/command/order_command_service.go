@@ -160,8 +160,8 @@ func (s *orderCommandService) CancelOrder(ctx context.Context, orderID string, c
 			return errs.NewUnexpectedError()
 		}
 
-		// SaveDomainEvents จะ save OrderCancelledEvent (ถ้ามี) ลง outbox
-		// ถ้า PENDING → Cancel() ไม่ raise event → PopDomainEvents คืน [] → no-op
+		// SaveDomainEvents จะ save event ลง outbox
+		// PENDING → OrderReservationFailedEvent (แจ้งสถานะ), นอกนั้น → OrderCancelledEvent (คืน stock ด้วย)
 		if err := s.cmdRepo.SaveDomainEvents(txCtx, order); err != nil {
 			logs.Error(err)
 			return errs.NewUnexpectedError()
