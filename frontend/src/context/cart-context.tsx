@@ -69,7 +69,7 @@ interface CartState {
   itemCount: number;
   loading: boolean;
   addingItem: boolean; // #1 loading state สำหรับ addItem
-  isGuest: boolean;    // #2 true เมื่อ user ยังไม่ login
+  isGuest: boolean;    // #2 true เมื่อยังไม่ login หรือเป็น admin (ไม่มีตะกร้าฝั่ง server ทั้งคู่)
   // What: Set ของ variantId ที่กำลัง pending อยู่ — ใช้แสดง spinner ระดับ item
   updatingItems: Set<number>;
   refresh: () => Promise<void>;
@@ -82,7 +82,10 @@ interface CartState {
 const CartContext = createContext<CartState | undefined>(undefined);
 
 export function CartProvider({ children }: { children: ReactNode }) {
-  const { user } = useAuth();
+  const { user: account } = useAuth();
+  // Why: admin ไม่มีตะกร้าฝั่ง server (BFF ตอบ 403) → ให้ใช้ guest cart เหมือนคนที่ยังไม่ login
+  //      ถ้าถือว่า admin เป็น user ด้วย ของใน guest cart จะถูกโอนออกแล้วหายไปตอน login admin
+  const user = account?.role === "customer" ? account : null;
   const toast = useToast();
   const [cart, setCart] = useState<Cart | null>(null);
   const [loading, setLoading] = useState(false);
