@@ -5,11 +5,11 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { GoogleLogin } from "@react-oauth/google";
+import { safeCallbackUrl } from "@/lib/safe-callback";
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const callbackUrl = searchParams.get("callbackUrl") || "/";
   const { login, loginWithGoogle } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -17,13 +17,16 @@ function LoginForm() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
 
+  const goToCallback = () =>
+    router.push(safeCallbackUrl(searchParams.get("callbackUrl"), window.location.origin));
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setLoading(true);
     try {
       await login(email, password);
-      router.push(callbackUrl);
+      goToCallback();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "เข้าสู่ระบบไม่สำเร็จ");
     } finally {
@@ -36,7 +39,7 @@ function LoginForm() {
     setError("");
     try {
       await loginWithGoogle(credential);
-      router.push(callbackUrl);
+      goToCallback();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "เข้าสู่ระบบด้วย Google ไม่สำเร็จ");
     } finally {
