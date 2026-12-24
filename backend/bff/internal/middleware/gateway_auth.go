@@ -11,6 +11,7 @@ import (
 //   - Public routes: ปล่อยผ่านเลย
 //   - Protected routes: ต้องมี valid JWT (access token)
 //   - Admin routes: ต้องมี valid JWT + role=admin
+//   - Customer routes (ตะกร้า, order): ต้องไม่ใช่ admin
 func GatewayAuth(jwtService *jwtutils.JWTService) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		path := c.Path()
@@ -50,10 +51,23 @@ func GatewayAuth(jwtService *jwtutils.JWTService) fiber.Handler {
 			})
 		}
 
+		// Why ToLower: router ของ Fiber ไม่สนตัวพิมพ์เล็กใหญ่ /api/Cart จึงไปถึง cart service เหมือน /api/cart
+		//              ถ้ากฎข้างล่างสนตัวพิมพ์ แค่พิมพ์ตัวใหญ่ก็อ้อมได้
+		route := strings.ToLower(path)
+
 		// ─── Admin routes → ต้อง role=admin ───
-		if isAdminRoute(path) && claims.Role != "admin" {
+		if isAdminRoute(route) && claims.Role != "admin" {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 				"error": "Access denied: Admins only",
+			})
+		}
+
+		// ─── Customer routes → ห้าม admin ───
+		// Why: ลูกค้ากับ admin อยู่คนละตารางและนับเลขจาก 1 เหมือนกัน แต่ service ข้างในเห็นแค่ X-User-ID
+		//      ถ้าปล่อยผ่าน admin เลข 1 จะได้ตะกร้าและ order ของลูกค้าเลข 1
+		if isCustomerRoute(route) && claims.Role == "admin" {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Access denied: Customers only",
 			})
 		}
 
@@ -112,6 +126,25 @@ func isPublicRoute(path, method string) bool {
 		}
 	}
 
+	return false
+}
+
+// isCustomerRoute ตรวจสอบว่า route นี้เป็นของส่วนตัวของลูกค้า (ระบุตัวด้วย X-User-ID) หรือไม่
+// Why ไม่รวม /api/auth/users: ที่นั่นระบุลูกค้าด้วย id ใน URL ไม่ใช่ X-User-ID และตั้งใจให้ admin เข้าได้
+func isCustomerRoute(path string) bool {
+	if isAdminRoute(path) {
+		return false
+	}
+	customerPrefixes := []string{
+		"/api/cart",
+		"/api/orders",
+		"/api/order-history",
+	}
+	for _, prefix := range customerPrefixes {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
 	return false
 }
 
