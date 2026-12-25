@@ -82,7 +82,7 @@ interface CartState {
   // What: Set ของ variantId ที่กำลัง pending อยู่ — ใช้แสดง spinner ระดับ item
   updatingItems: Set<number>;
   refresh: () => Promise<void>;
-  addItem: (variantId: number, quantity: number, meta?: { name: string; price: number; image?: string; sku?: string }) => Promise<void>;
+  addItem: (variantId: number, quantity: number, meta?: { name: string; price: number; image?: string; sku?: string }) => Promise<boolean>; // false = เพิ่มไม่สำเร็จ (ขึ้น toast ให้แล้ว)
   updateItem: (payload: UpdateItemPayload) => void;
   removeItem: (variantId: number) => Promise<void>;
   clearCart: () => Promise<void>;
@@ -240,7 +240,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       saveGuestCart(items);
       setCart(guestItemsToCart(items));
       toast("เพิ่มสินค้าลงตะกร้าแล้ว", "success");
-      return;
+      return true;
     }
 
     // จำนวนของชิ้นนี้ที่กดไว้ยังไม่ได้ส่ง → ส่งก่อน ไม่งั้นมันจะไปทับจำนวนที่กำลังจะเพิ่ม
@@ -260,8 +260,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
       );
       applyServerCart(c);
       toast("เพิ่มสินค้าลงตะกร้าแล้ว", "success");
+      return true;
     } catch {
       toast("ไม่สามารถเพิ่มสินค้าได้ กรุณาลองใหม่อีกครั้ง", "error");
+      return false;
     } finally {
       setAddingItem(false);
     }
