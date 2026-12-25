@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { Cart, CartItem } from "@/lib/types";
 import { cartService } from "@/lib/services";
+import { ApiError } from "@/lib/api";
 import { useAuth } from "./auth-context";
 import { useToast } from "./toast-context";
 
@@ -29,6 +30,8 @@ interface GuestCartItem {
   price: number;
   image?: string;
   sku?: string;
+  // มีค่าเฉพาะตอนกำลังย้ายเข้าบัญชี: ส่งไปกี่ชิ้น และตอนนั้นใน server มีอยู่กี่ชิ้น (ดู settleMoving)
+  moving?: { userId: number; quantity: number; before: number };
 }
 
 const GUEST_CART_KEY = "guest_cart";
@@ -44,6 +47,96 @@ function loadGuestCart(): GuestCartItem[] {
 
 function saveGuestCart(items: GuestCartItem[]) {
   localStorage.setItem(GUEST_CART_KEY, JSON.stringify(items));
+}
+
+// What: แก้ guest cart ทีละชิ้น (คืน null = เอาชิ้นนั้นออก)
+// Why:  อ่าน localStorage ใหม่ทุกครั้ง เพราะระหว่างรอ API อีกแท็บอาจเพิ่งใส่ของเพิ่ม
+function changeGuestItem(variantId: number, change: (item: GuestCartItem) => GuestCartItem | null) {
+  const items = loadGuestCart().flatMap((i) => (i.variantId === variantId ? change(i) ?? [] : i));
+  if (items.length > 0) saveGuestCart(items);
+  else localStorage.removeItem(GUEST_CART_KEY);
+}
+
+// หักจำนวนที่ย้ายไปแล้วออก ถ้าอีกแท็บเพิ่มจำนวนไว้ระหว่างทาง ส่วนที่เกินยังอยู่
+function takeFromGuestCart(variantId: number, quantity: number) {
+  changeGuestItem(variantId, (i) =>
+    i.quantity > quantity ? { ...i, quantity: i.quantity - quantity, moving: undefined } : null
+  );
+}
+
+// What: ชิ้นที่ส่งไปแล้วแต่ไม่รู้ผล (รีเฟรชกลางทาง หรือได้ 502) → ดูจากตะกร้าจริงว่าเข้าไปแล้วหรือยัง
+// Why:  เดาว่ายังไม่เข้า = ของซ้ำ, เดาว่าเข้าแล้ว = ของหาย
+function settleMoving(serverCart: Cart, userId: number) {
+  for (const { variantId, moving } of loadGuestCart()) {
+    if (moving?.userId !== userId) continue;
+    const inServer = quantityInCart(serverCart, variantId);
+    if (inServer >= moving.before + moving.quantity) takeFromGuestCart(variantId, moving.quantity);
+    else changeGuestItem(variantId, (i) => ({ ...i, moving: undefined }));
+  }
+}
+
+function quantityInCart(cart: Cart, variantId: number): number {
+  return cart.items?.find((i) => i.variant_id === variantId)?.quantity ?? 0;
+}
+
+// What: ย้าย guest cart เข้าบัญชีทีละชิ้น ชิ้นไหนเข้าแล้วค่อยเอาออกจากเครื่อง
+//       ชิ้นที่ยังไม่เข้าอยู่ใน guest cart ต่อ แล้วลองใหม่ตอน refresh ครั้งหน้า
+// Returns: ตะกร้าล่าสุดจาก server + ชื่อสินค้าที่ server ไม่รับ (เอาออกแล้ว เพราะลองอีกกี่ครั้งก็ไม่ผ่าน)
+async function moveGuestCart(userId: number): Promise<{ cart: Cart; rejected: string[] }> {
+  let serverCart = await cartService.get();
+  settleMoving(serverCart, userId);
+
+  const guestItems = loadGuestCart();
+  if (guestItems.length === 0) return { cart: serverCart, rejected: [] };
+
+  const rejected: string[] = [];
+  for (const item of guestItems) {
+    const before = quantityInCart(serverCart, item.variantId);
+    changeGuestItem(item.variantId, (i) => ({
+      ...i,
+      moving: { userId, quantity: item.quantity, before },
+    }));
+    try {
+      // cartService.addItem จะ merge quantity ถ้า variant ซ้ำอยู่แล้ว
+      serverCart = await cartService.addItem({
+        variant_id: item.variantId,
+        quantity: item.quantity,
+        product_name: item.name,
+        variant_name: item.sku,
+        price: item.price,
+        image_url: item.image,
+      });
+      takeFromGuestCart(item.variantId, item.quantity);
+    } catch (e) {
+      if (!(e instanceof ApiError)) break; // เน็ตหลุดหรือ session หมด → ชิ้นที่เหลือก็ไม่ผ่านเหมือนกัน
+      if (e.status === 400) {
+        // cart_service ตอบ 400 = ข้อมูลของชิ้นนี้ใช้ไม่ได้
+        rejected.push(item.name || `สินค้า #${item.variantId}`);
+        changeGuestItem(item.variantId, () => null);
+      }
+    }
+  }
+
+  serverCart = await cartService.get();
+  settleMoving(serverCart, userId);
+  return { cart: serverCart, rejected };
+}
+
+// What: ให้ย้าย guest cart ได้ทีละแท็บ
+// Why:  localStorage ใช้ร่วมกันทุกแท็บ สองแท็บย้ายพร้อมกัน = ของเข้าตะกร้าสองเท่า
+//       navigator.locks มีเฉพาะ https กับ localhost ถ้าไม่มีก็ย้ายโดยไม่ล็อก
+function withGuestCartLock<T>(task: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) return task();
+  return navigator.locks.request(GUEST_CART_KEY, task) as Promise<T>;
+}
+
+// What: คำขอที่แตะตะกร้าฝั่ง server ทำทีละอันตามลำดับที่สั่ง
+// Why:  ทุกคำตอบคือตะกร้าทั้งใบ ถ้ายิงพร้อมกันแล้วคำตอบเก่ามาถึงทีหลัง จอจะค้างที่เลขเก่า
+let cartQueue: Promise<unknown> = Promise.resolve();
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = cartQueue.then(task);
+  cartQueue = run.catch(() => {}); // อันนี้พังก็ไม่ขวางอันถัดไป
+  return run;
 }
 
 // แปลง GuestCartItem[] เป็น Cart shape เพื่อให้ UI ใช้ร่วมกันได้
@@ -73,7 +166,7 @@ interface CartState {
   // What: Set ของ variantId ที่กำลัง pending อยู่ — ใช้แสดง spinner ระดับ item
   updatingItems: Set<number>;
   refresh: () => Promise<void>;
-  addItem: (variantId: number, quantity: number, meta?: { name: string; price: number; image?: string; sku?: string }) => Promise<void>;
+  addItem: (variantId: number, quantity: number, meta?: { name: string; price: number; image?: string; sku?: string }) => Promise<boolean>; // false = เพิ่มไม่สำเร็จ (ขึ้น toast ให้แล้ว)
   updateItem: (payload: UpdateItemPayload) => void;
   removeItem: (variantId: number) => Promise<void>;
   clearCart: () => Promise<void>;
@@ -107,12 +200,42 @@ export function CartProvider({ children }: { children: ReactNode }) {
   //       ยกเลิก timer ของสินค้าอีกชิ้น
   const debounceTimers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
 
-  // #3 Cleanup: ล้าง timer ทั้งหมดเมื่อ component unmount
+  // What: จำนวนที่กดไว้แต่ server ยังไม่ยืนยัน (variantId → จำนวน) ดู applyServerCart
+  const pendingQty = useRef<Map<number, number>>(new Map());
+
+  // เลิกสนใจจำนวนที่กดไว้ ทั้งที่ยังรอส่งและที่วางทับบนจอ
+  const dropPendingQty = (variantId: number) => {
+    clearTimeout(debounceTimers.current.get(variantId));
+    debounceTimers.current.delete(variantId);
+    pendingQty.current.delete(variantId);
+  };
+
+  // #3 Cleanup: ล้างของค้างทั้งหมดเมื่อ unmount หรือเปลี่ยนคน login
+  const userId = user?.id ?? null;
+  const activeUserId = useRef<number | null>(null);
   useEffect(() => {
+    const timers = debounceTimers.current;
+    const pending = pendingQty.current;
+    activeUserId.current = userId;
     return () => {
-      debounceTimers.current.forEach((t) => clearTimeout(t));
-      debounceTimers.current.clear();
+      timers.forEach((t) => clearTimeout(t));
+      timers.clear();
+      pending.clear();
     };
+  }, [userId]);
+
+  // What: เอาตะกร้าจาก server ขึ้นจอ โดยคงจำนวนที่ลูกค้ากดไว้แต่ยังไม่ได้บันทึก
+  // Why:  คำตอบของสินค้า A พกเลขเก่าของสินค้า B มาด้วย ถ้าวางทับตรงๆ B จะเด้งกลับ
+  //       แล้วการกด + ครั้งต่อไปจะนับจากเลขเก่า
+  const applyServerCart = useCallback((c: Cart) => {
+    if (c.user_id !== activeUserId.current) return; // logout ไปแล้วระหว่างรอคำตอบ
+    setCart({
+      ...c,
+      items: (c.items ?? []).map((i) => ({
+        ...i,
+        quantity: pendingQty.current.get(i.variant_id) ?? i.quantity,
+      })),
+    });
   }, []);
 
   // #6 Cross-tab sync: ฟัง storage event จาก tab อื่น
@@ -141,37 +264,27 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }
 
     // #5 Merge: ถ้า login แล้วมีของใน guest cart ให้โอนเข้า server cart ก่อน
-    const guestItems = loadGuestCart();
-    if (guestItems.length > 0) {
-      try {
-        // ส่งทีละ item — cartService.addItem จะ merge quantity ถ้า variant ซ้ำอยู่แล้ว
-        for (const item of guestItems) {
-          await cartService.addItem({
-            variant_id: item.variantId,
-            quantity: item.quantity,
-            product_name: item.name,
-            variant_name: item.sku,
-            price: item.price,
-            image_url: item.image,
-          });
-        }
-      } catch {
-        // merge บางชิ้นอาจ fail (เช่น variant ถูกลบ) — ไม่ต้อง block
-      } finally {
-        localStorage.removeItem(GUEST_CART_KEY);
-      }
-    }
-
     setLoading(true);
+    let rejected: string[] = [];
     try {
-      const c = await cartService.get();
-      setCart(c);
+      const moved = await enqueue(() => withGuestCartLock(() => moveGuestCart(user.id)));
+      rejected = moved.rejected;
+      applyServerCart(moved.cart);
     } catch {
-      setCart(null);
+      if (activeUserId.current === user.id) setCart(null);
     } finally {
       setLoading(false);
     }
-  }, [user]);
+
+    if (activeUserId.current !== user.id) return;
+    if (rejected.length > 0) {
+      toast(`ย้ายเข้าตะกร้าไม่ได้: ${rejected.join(", ")} กรุณาเลือกสินค้าใหม่`, "error");
+    }
+    const left = loadGuestCart().length;
+    if (left > 0) {
+      toast(`ยังย้ายสินค้าเข้าตะกร้าไม่ครบ ค้างอยู่ ${left} รายการ รีเฟรชหน้านี้เพื่อลองใหม่`, "error");
+    }
+  }, [user, applyServerCart, toast]);
 
   useEffect(() => {
     refresh();
@@ -202,25 +315,60 @@ export function CartProvider({ children }: { children: ReactNode }) {
       saveGuestCart(items);
       setCart(guestItemsToCart(items));
       toast("เพิ่มสินค้าลงตะกร้าแล้ว", "success");
-      return;
+      return true;
     }
+
+    // จำนวนของชิ้นนี้ที่กดไว้ยังไม่ได้ส่ง → ส่งก่อน ไม่งั้นมันจะไปทับจำนวนที่กำลังจะเพิ่ม
+    if (debounceTimers.current.has(variantId)) saveQuantity(variantId);
 
     setAddingItem(true);
     try {
-      const c = await cartService.addItem({
-        variant_id: variantId,
-        quantity,
-        product_name: meta?.name,
-        variant_name: meta?.sku,
-        price: meta?.price,
-        image_url: meta?.image,
-      });
-      setCart(c);
+      const c = await enqueue(() =>
+        cartService.addItem({
+          variant_id: variantId,
+          quantity,
+          product_name: meta?.name,
+          variant_name: meta?.sku,
+          price: meta?.price,
+          image_url: meta?.image,
+        })
+      );
+      applyServerCart(c);
       toast("เพิ่มสินค้าลงตะกร้าแล้ว", "success");
+      return true;
     } catch {
       toast("ไม่สามารถเพิ่มสินค้าได้ กรุณาลองใหม่อีกครั้ง", "error");
+      return false;
     } finally {
       setAddingItem(false);
+    }
+  };
+
+  // What: ส่งจำนวนที่กดไว้ของสินค้าชิ้นนี้ขึ้น server
+  const saveQuantity = async (variantId: number) => {
+    clearTimeout(debounceTimers.current.get(variantId));
+    debounceTimers.current.delete(variantId); // #4
+    const quantity = pendingQty.current.get(variantId);
+    if (quantity === undefined) return;
+
+    // ได้ผลแล้ว → กลับไปเชื่อเลขของ server เว้นแต่ลูกค้ากดเลขใหม่ไว้อีกระหว่างรอ
+    const settle = () => {
+      if (pendingQty.current.get(variantId) === quantity) pendingQty.current.delete(variantId);
+    };
+
+    setItemUpdating(variantId, true);
+    try {
+      const c = await enqueue(() => cartService.updateItem(variantId, { quantity }));
+      settle();
+      applyServerCart(c);
+    } catch {
+      settle();
+      // What: ถ้า API fail ให้ sync กลับมาจาก server เพื่อแก้ค่าที่ optimistic ไว้
+      await refresh();
+      // #4 แจ้ง user ว่าทำไมตัวเลขถึงเด้งกลับ
+      toast("อัปเดตจำนวนสินค้าไม่สำเร็จ กรุณาลองใหม่", "error");
+    } finally {
+      setItemUpdating(variantId, false);
     }
   };
 
@@ -235,6 +383,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    pendingQty.current.set(variantId, quantity);
     // What: Optimistic UI — อัปเดต state ทันทีให้ผู้ใช้เห็นก่อน ไม่ต้องรอ API
     setCart((prev) => {
       if (!prev) return prev;
@@ -248,29 +397,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
     // What: Debounce — ยกเลิก timer เก่าของ variantId นี้ก่อน แล้วตั้งอันใหม่
     // Why:  ถ้ากด + หลายครั้งติดกันจะยิง API แค่ครั้งเดียวหลังหยุดกด 400ms
-    const existing = debounceTimers.current.get(variantId);
-    if (existing) {
-      clearTimeout(existing);
-      debounceTimers.current.delete(variantId); // #4 ลบของเก่าออกก่อนตั้งอันใหม่
-    }
-
-    const timer = setTimeout(async () => {
-      debounceTimers.current.delete(variantId);
-      setItemUpdating(variantId, true);
-      try {
-        const c = await cartService.updateItem(variantId, { quantity });
-        setCart(c);
-      } catch {
-        // What: ถ้า API fail ให้ sync กลับมาจาก server เพื่อแก้ค่าที่ optimistic ไว้
-        await refresh();
-        // #4 แจ้ง user ว่าทำไมตัวเลขถึงเด้งกลับ
-        toast("อัปเดตจำนวนสินค้าไม่สำเร็จ กรุณาลองใหม่", "error");
-      } finally {
-        setItemUpdating(variantId, false);
-      }
-    }, 400);
-
-    debounceTimers.current.set(variantId, timer);
+    clearTimeout(debounceTimers.current.get(variantId));
+    debounceTimers.current.set(variantId, setTimeout(() => saveQuantity(variantId), 400));
   };
 
   const removeItem = async (variantId: number) => {
@@ -282,10 +410,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    dropPendingQty(variantId); // กด + แล้วลบทันที → ไม่ต้องส่งจำนวนของชิ้นที่ไม่มีแล้ว
     setItemUpdating(variantId, true);
     try {
-      const c = await cartService.removeItem(variantId);
-      setCart(c);
+      applyServerCart(await enqueue(() => cartService.removeItem(variantId)));
+    } catch {
+      await refresh();
+      toast("ลบสินค้าไม่สำเร็จ กรุณาลองใหม่", "error");
     } finally {
       setItemUpdating(variantId, false);
     }
@@ -297,7 +428,19 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setCart(null);
       return;
     }
-    await cartService.clear();
+    [...pendingQty.current.keys()].forEach(dropPendingQty);
+    // ลองซ้ำหนึ่งครั้งถ้าพังเร็ว และทำในคิวเดียวกัน ของที่หยิบใส่หลังจากนี้ในแท็บนี้จึงไม่โดนลบไปด้วย
+    // ถ้าค้างนานแล้วค่อยพัง ห้ามลองซ้ำ เพราะระหว่างนั้นลูกค้าอาจหยิบของใหม่จากอีกแท็บ
+    await enqueue(async () => {
+      const startedAt = Date.now();
+      try {
+        await cartService.clear();
+      } catch (e) {
+        if (Date.now() - startedAt > 3000) throw e;
+        await new Promise((r) => setTimeout(r, 1000));
+        await cartService.clear();
+      }
+    });
     setCart(null);
   };
 

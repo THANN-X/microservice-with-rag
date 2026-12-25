@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import Image from "next/image";
 import { useCart } from "@/context/cart-context";
 import { useAuth } from "@/context/auth-context";
+import { useToast } from "@/context/toast-context";
 import { orderService, isPaymentAlreadyReceived } from "@/lib/services";
 import { formatBaht } from "@/lib/utils";
 import { useRouter } from "next/navigation";
@@ -38,6 +39,7 @@ const ADDRESS_FIELDS = {
 function CheckoutForm() {
   const { cart, clearCart } = useCart();
   const { user, loading } = useAuth();
+  const toast = useToast();
   const router = useRouter();
   const stripe = useStripe();
   const elements = useElements();
@@ -72,8 +74,9 @@ function CheckoutForm() {
   const [qrExpired, setQrExpired] = useState(false);
   const [pollFailed, setPollFailed] = useState(false);
 
-  // Idempotency: เก็บ orderId ที่รอชำระเงินอยู่ → ถ้า payment fail แล้ว retry จะใช้ order เดิม ไม่สร้างใหม่
-  const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
+  // Idempotency: เก็บ order ที่รอชำระเงินอยู่ → ถ้า payment fail แล้ว retry จะใช้ order เดิม ไม่สร้างใหม่
+  // details = ของกับที่อยู่ตอนสร้าง ใช้ดูว่าลูกค้าแก้อะไรหลังจากนั้นหรือเปล่า
+  const [pendingOrder, setPendingOrder] = useState<{ id: string; details: string } | null>(null);
 
   // Card validation: true เมื่อ CardElement กรอกครบและถูกต้อง
   const [isCardComplete, setIsCardComplete] = useState(false);
@@ -168,14 +171,65 @@ function CheckoutForm() {
     }
   };
 
+  // What: ล้างตะกร้าหลังลูกค้าจ่ายเงิน / ได้ QR แล้ว — ไม่ต้องรอผล และไม่ throw
+  // Why:  ล้างไม่ได้ไม่ใช่จ่ายไม่ผ่าน ถ้าปล่อยให้ error หลุดไป หน้านี้จะบอกว่าไม่สำเร็จ
+  //       ลูกค้ากดจ่ายอีกครั้งได้ order ใหม่ = โดนตัดเงินซ้ำ
+  const clearOrderedCart = () => {
+    clearCart().catch(() =>
+      toast("สั่งซื้อเรียบร้อยแล้ว แต่ล้างตะกร้าไม่ได้ กรุณาลบสินค้าเดิมออกเอง จะได้ไม่สั่งซ้ำ", "error")
+    );
+  };
+
+  // What: ปิด order ที่ยังไม่จ่าย เพราะลูกค้าแก้ที่อยู่หรือของ แล้วจะสร้างใบใหม่แทน
+  // Returns: false = ใบเดิมจ่ายเงินไปแล้ว ห้ามสร้างใหม่
+  // ขั้นไหนไม่ผ่านจะ throw → ไม่มีการสร้างใบใหม่ กดอีกครั้งจะเริ่มเช็คใหม่ตั้งแต่ต้น
+  const closeUnpaidOrder = async (orderId: string): Promise<boolean> => {
+    const { status } = await orderService.get(orderId);
+    if (status === "PAID" || status === "COMPLETED") return false;
+    if (status === "CANCELLED") return true;
+
+    // WHY ขอจ่ายใบที่กำลังจะยกเลิก?
+    //   - รอบก่อนเงินอาจเข้าแล้วแต่หน้านี้ไม่รู้ (เน็ตหลุดตอนรอผล) และการยกเลิก order ไม่ได้เช็คกับ Stripe
+    //     ถ้ายกเลิกเลยแล้วสร้างใบใหม่ = ลูกค้าจ่ายสองใบ
+    //   - คำขอนี้ทำให้ order_service ถาม Stripe: เงินเข้าแล้ว → 409 (isPaymentAlreadyReceived)
+    //     ยังไม่เข้า → ปิดบิลเก่าให้ แล้วออกบิลบัตรใบใหม่ที่ไม่มีใครได้ client_secret ไป จึงจ่ายไม่ได้
+    if (status === "AWAITING_PAYMENT") {
+      await orderService.processPayment(orderId, { token: "", payment_method: "CREDIT_CARD" });
+    }
+    await orderService.cancel(orderId, "ลูกค้าแก้ไขข้อมูลก่อนชำระเงิน");
+    return true;
+  };
+
+  // เงินของใบเดิมเข้าแล้ว → พาไปหน้า order ที่รอ webhook ให้อยู่แล้ว
+  const goToPaidOrder = (orderId: string, detailsChanged: boolean) => {
+    setPendingOrder(null);
+    clearOrderedCart();
+    if (detailsChanged) {
+      toast("คำสั่งซื้อก่อนหน้าชำระเงินแล้ว ข้อมูลที่เพิ่งแก้จึงไม่ถูกใช้ กรุณาตรวจสอบที่อยู่จัดส่ง", "error");
+    }
+    router.push(`/orders/${orderId}`);
+  };
+
   const handleSubmit = async () => {
     if (!stripe || !elements) return;
     setSubmitting(true);
     setError(null);
 
     // Idempotency: ถ้ามี order ค้างอยู่ (payment fail ก่อนหน้า) → ใช้ order เดิม ไม่สร้างใหม่
-    let orderId = pendingOrderId;
+    let orderId = pendingOrder?.id ?? null;
+    const details = JSON.stringify([items.map((i) => [i.variant_id, i.quantity]), address]);
+    const detailsChanged = !!pendingOrder && pendingOrder.details !== details;
     try {
+      // order_service ไม่มีทางแก้ที่อยู่ของ order ที่สร้างแล้ว → ปิดใบเดิมแล้วสร้างใหม่
+      if (orderId && detailsChanged) {
+        if (!(await closeUnpaidOrder(orderId))) {
+          goToPaidOrder(orderId, true);
+          return;
+        }
+        setPendingOrder(null);
+        orderId = null;
+      }
+
       if (!orderId) {
         const orderRes = await orderService.create({
           items: items.map((i) => ({
@@ -187,7 +241,7 @@ function CheckoutForm() {
           note: "",
         });
         orderId = orderRes.order.id;
-        setPendingOrderId(orderId);
+        setPendingOrder({ id: orderId, details });
       }
 
       // รอ Kafka Saga: PENDING → CONFIRMED (product_service reserve stock)
@@ -198,16 +252,20 @@ function CheckoutForm() {
       // WHY ไม่บอกว่า "หมดสต็อก"? — CANCELLED ตรงนี้มาได้หลายทาง (ของไม่พอ / หมดเวลารอยืนยันสต็อก /
       //   ลูกค้ายกเลิกจากอีกแท็บ) checkout ไม่รู้เหตุผลจริง เพราะ order service ไม่ได้ส่ง cancel_reason มา
       if (orderStatus === "CANCELLED") {
-        setPendingOrderId(null);
+        setPendingOrder(null);
         throw new Error("คำสั่งซื้อถูกยกเลิก กรุณาสั่งซื้อใหม่อีกครั้ง");
       }
       // AWAITING_PAYMENT → จ่ายรอบก่อนไม่ผ่าน (เช่น บัตรถูกปฏิเสธ) → จ่าย order เดิมต่อในหน้านี้ได้เลย
       // PAID/COMPLETED → order ถูกชำระไปแล้ว (retry กับ order เก่า)
+      if (orderStatus === "PAID" || orderStatus === "COMPLETED") {
+        goToPaidOrder(orderId, false);
+        return;
+      }
       // PENDING → ครบ 30 วินาทีแล้วยังไม่ได้ผลจอง stock → ไปหน้า order แทนการให้กดลองใหม่
       //   (ลองใหม่ก็ใช้ order เดิม รอซ้ำเปล่าๆ · หน้า order ชำระเงินได้เมื่อยืนยันแล้ว หรือยกเลิกเองได้
       //    ถ้าไม่มีผลเลย ReservationTimeoutChecker ยกเลิกให้เองหลัง 15 นาที)
       if (orderStatus !== "CONFIRMED" && orderStatus !== "AWAITING_PAYMENT") {
-        setPendingOrderId(null);
+        setPendingOrder(null);
         router.push(`/orders/${orderId}`);
         return;
       }
@@ -221,16 +279,14 @@ function CheckoutForm() {
         setSubmitting(false); // PromptPay แสดง QR อยู่หน้าเดิม — คืนปุ่ม
       }
     } catch (e) {
-      // รอบก่อนตัดเงินสำเร็จแล้วแต่หน้านี้ไม่รู้ (เน็ตหลุดตอนรอผล) → พาไปหน้า order ที่รอ webhook ให้อยู่แล้ว
+      // รอบก่อนตัดเงินสำเร็จแล้วแต่หน้านี้ไม่รู้ (เน็ตหลุดตอนรอผล)
       if (orderId && isPaymentAlreadyReceived(e)) {
-        setPendingOrderId(null);
-        await clearCart().catch(() => {}); // ล้างตะกร้าไม่ได้ก็ต้องพาไปต่อ เพราะเงินเข้าแล้ว
-        router.push(`/orders/${orderId}`);
+        goToPaidOrder(orderId, detailsChanged);
         return;
       }
       setError(e instanceof Error ? e.message : "เกิดข้อผิดพลาด กรุณาลองใหม่");
       setSubmitting(false); // error — คืนปุ่มให้กดใหม่ได้
-      // ไม่ clear pendingOrderId → retry ครั้งถัดไปจะใช้ order เดิม
+      // ไม่ clear pendingOrder → retry ครั้งถัดไปจะใช้ order เดิม
     }
   };
 
@@ -266,8 +322,8 @@ function CheckoutForm() {
 
     if (paymentIntent?.status === "succeeded" || paymentIntent?.status === "processing") {
       // "processing" = เครือข่ายบางแห่งยังประมวลผลอยู่ แต่ถือว่าลูกค้าชำระแล้ว
-      setPendingOrderId(null);
-      await clearCart();
+      setPendingOrder(null);
+      clearOrderedCart();
       router.push(`/orders/${orderId}`);
     } else {
       throw new Error("การชำระเงินไม่สำเร็จ กรุณาลองใหม่");
@@ -287,10 +343,10 @@ function CheckoutForm() {
     if (!qrUrl) throw new Error("ไม่ได้รับ QR Code จาก server กรุณาลองใหม่");
 
     setChargedAmount(payRes.payment.amount);
-    setPendingOrderId(null);
-    await clearCart();
+    setPendingOrder(null);
     setQrImageUrl(qrUrl);
     setAwaitingOrderId(orderId);
+    clearOrderedCart();
   };
 
   // ─── PromptPay QR Screen ───────────────────────────────────────────────────
