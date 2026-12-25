@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { Cart, CartItem } from "@/lib/types";
 import { cartService } from "@/lib/services";
+import { ApiError } from "@/lib/api";
 import { useAuth } from "./auth-context";
 import { useToast } from "./toast-context";
 
@@ -29,6 +30,8 @@ interface GuestCartItem {
   price: number;
   image?: string;
   sku?: string;
+  // มีค่าเฉพาะตอนกำลังย้ายเข้าบัญชี: ส่งไปกี่ชิ้น และตอนนั้นใน server มีอยู่กี่ชิ้น (ดู settleMoving)
+  moving?: { userId: number; quantity: number; before: number };
 }
 
 const GUEST_CART_KEY = "guest_cart";
@@ -44,6 +47,87 @@ function loadGuestCart(): GuestCartItem[] {
 
 function saveGuestCart(items: GuestCartItem[]) {
   localStorage.setItem(GUEST_CART_KEY, JSON.stringify(items));
+}
+
+// What: แก้ guest cart ทีละชิ้น (คืน null = เอาชิ้นนั้นออก)
+// Why:  อ่าน localStorage ใหม่ทุกครั้ง เพราะระหว่างรอ API อีกแท็บอาจเพิ่งใส่ของเพิ่ม
+function changeGuestItem(variantId: number, change: (item: GuestCartItem) => GuestCartItem | null) {
+  const items = loadGuestCart().flatMap((i) => (i.variantId === variantId ? change(i) ?? [] : i));
+  if (items.length > 0) saveGuestCart(items);
+  else localStorage.removeItem(GUEST_CART_KEY);
+}
+
+// หักจำนวนที่ย้ายไปแล้วออก ถ้าอีกแท็บเพิ่มจำนวนไว้ระหว่างทาง ส่วนที่เกินยังอยู่
+function takeFromGuestCart(variantId: number, quantity: number) {
+  changeGuestItem(variantId, (i) =>
+    i.quantity > quantity ? { ...i, quantity: i.quantity - quantity, moving: undefined } : null
+  );
+}
+
+// What: ชิ้นที่ส่งไปแล้วแต่ไม่รู้ผล (รีเฟรชกลางทาง หรือได้ 502) → ดูจากตะกร้าจริงว่าเข้าไปแล้วหรือยัง
+// Why:  เดาว่ายังไม่เข้า = ของซ้ำ, เดาว่าเข้าแล้ว = ของหาย
+function settleMoving(serverCart: Cart, userId: number) {
+  for (const { variantId, moving } of loadGuestCart()) {
+    if (moving?.userId !== userId) continue;
+    const inServer = quantityInCart(serverCart, variantId);
+    if (inServer >= moving.before + moving.quantity) takeFromGuestCart(variantId, moving.quantity);
+    else changeGuestItem(variantId, (i) => ({ ...i, moving: undefined }));
+  }
+}
+
+function quantityInCart(cart: Cart, variantId: number): number {
+  return cart.items?.find((i) => i.variant_id === variantId)?.quantity ?? 0;
+}
+
+// What: ย้าย guest cart เข้าบัญชีทีละชิ้น ชิ้นไหนเข้าแล้วค่อยเอาออกจากเครื่อง
+//       ชิ้นที่ยังไม่เข้าอยู่ใน guest cart ต่อ แล้วลองใหม่ตอน refresh ครั้งหน้า
+// Returns: ตะกร้าล่าสุดจาก server + ชื่อสินค้าที่ server ไม่รับ (เอาออกแล้ว เพราะลองอีกกี่ครั้งก็ไม่ผ่าน)
+async function moveGuestCart(userId: number): Promise<{ cart: Cart; rejected: string[] }> {
+  let serverCart = await cartService.get();
+  settleMoving(serverCart, userId);
+
+  const guestItems = loadGuestCart();
+  if (guestItems.length === 0) return { cart: serverCart, rejected: [] };
+
+  const rejected: string[] = [];
+  for (const item of guestItems) {
+    const before = quantityInCart(serverCart, item.variantId);
+    changeGuestItem(item.variantId, (i) => ({
+      ...i,
+      moving: { userId, quantity: item.quantity, before },
+    }));
+    try {
+      // cartService.addItem จะ merge quantity ถ้า variant ซ้ำอยู่แล้ว
+      serverCart = await cartService.addItem({
+        variant_id: item.variantId,
+        quantity: item.quantity,
+        product_name: item.name,
+        variant_name: item.sku,
+        price: item.price,
+        image_url: item.image,
+      });
+      takeFromGuestCart(item.variantId, item.quantity);
+    } catch (e) {
+      if (!(e instanceof ApiError)) break; // เน็ตหลุดหรือ session หมด → ชิ้นที่เหลือก็ไม่ผ่านเหมือนกัน
+      if (e.status === 400) {
+        // cart_service ตอบ 400 = ข้อมูลของชิ้นนี้ใช้ไม่ได้
+        rejected.push(item.name || `สินค้า #${item.variantId}`);
+        changeGuestItem(item.variantId, () => null);
+      }
+    }
+  }
+
+  serverCart = await cartService.get();
+  settleMoving(serverCart, userId);
+  return { cart: serverCart, rejected };
+}
+
+// What: ให้ย้าย guest cart ได้ทีละแท็บ
+// Why:  localStorage ใช้ร่วมกันทุกแท็บ สองแท็บย้ายพร้อมกัน = ของเข้าตะกร้าสองเท่า
+//       navigator.locks มีเฉพาะ https กับ localhost ถ้าไม่มีก็ย้ายโดยไม่ล็อก
+function withGuestCartLock<T>(task: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) return task();
+  return navigator.locks.request(GUEST_CART_KEY, task) as Promise<T>;
 }
 
 // What: คำขอที่แตะตะกร้าฝั่ง server ทำทีละอันตามลำดับที่สั่ง
@@ -180,36 +264,27 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }
 
     // #5 Merge: ถ้า login แล้วมีของใน guest cart ให้โอนเข้า server cart ก่อน
-    const guestItems = loadGuestCart();
-    if (guestItems.length > 0) {
-      try {
-        // ส่งทีละ item — cartService.addItem จะ merge quantity ถ้า variant ซ้ำอยู่แล้ว
-        for (const item of guestItems) {
-          await cartService.addItem({
-            variant_id: item.variantId,
-            quantity: item.quantity,
-            product_name: item.name,
-            variant_name: item.sku,
-            price: item.price,
-            image_url: item.image,
-          });
-        }
-      } catch {
-        // merge บางชิ้นอาจ fail (เช่น variant ถูกลบ) — ไม่ต้อง block
-      } finally {
-        localStorage.removeItem(GUEST_CART_KEY);
-      }
-    }
-
     setLoading(true);
+    let rejected: string[] = [];
     try {
-      applyServerCart(await enqueue(() => cartService.get()));
+      const moved = await enqueue(() => withGuestCartLock(() => moveGuestCart(user.id)));
+      rejected = moved.rejected;
+      applyServerCart(moved.cart);
     } catch {
       if (activeUserId.current === user.id) setCart(null);
     } finally {
       setLoading(false);
     }
-  }, [user, applyServerCart]);
+
+    if (activeUserId.current !== user.id) return;
+    if (rejected.length > 0) {
+      toast(`ย้ายเข้าตะกร้าไม่ได้: ${rejected.join(", ")} กรุณาเลือกสินค้าใหม่`, "error");
+    }
+    const left = loadGuestCart().length;
+    if (left > 0) {
+      toast(`ยังย้ายสินค้าเข้าตะกร้าไม่ครบ ค้างอยู่ ${left} รายการ รีเฟรชหน้านี้เพื่อลองใหม่`, "error");
+    }
+  }, [user, applyServerCart, toast]);
 
   useEffect(() => {
     refresh();
