@@ -429,7 +429,18 @@ export function CartProvider({ children }: { children: ReactNode }) {
       return;
     }
     [...pendingQty.current.keys()].forEach(dropPendingQty);
-    await enqueue(() => cartService.clear());
+    // ลองซ้ำหนึ่งครั้งถ้าพังเร็ว และทำในคิวเดียวกัน ของที่หยิบใส่หลังจากนี้ในแท็บนี้จึงไม่โดนลบไปด้วย
+    // ถ้าค้างนานแล้วค่อยพัง ห้ามลองซ้ำ เพราะระหว่างนั้นลูกค้าอาจหยิบของใหม่จากอีกแท็บ
+    await enqueue(async () => {
+      const startedAt = Date.now();
+      try {
+        await cartService.clear();
+      } catch (e) {
+        if (Date.now() - startedAt > 3000) throw e;
+        await new Promise((r) => setTimeout(r, 1000));
+        await cartService.clear();
+      }
+    });
     setCart(null);
   };
 
