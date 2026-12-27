@@ -13,6 +13,7 @@ import (
 	service "product_service/internal/core/port/service"
 	dto "product_service/internal/core/port/service/dto"
 	"product_service/internal/core/port/service/mapper"
+	"slices"
 	"time"
 )
 
@@ -203,6 +204,11 @@ func (s *productCommandService) DeleteProduct(ctx context.Context, userID uint, 
 //   - AddVariant repo assign ID กลับ → จึงส่งเข้า AddNewVariant() หลัง
 func (s *productCommandService) AddVariant(ctx context.Context, userID uint, req *dto.AddVariantReq) error {
 	return s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
+		if err := s.cmdRepo.LockVariantOptions(txCtx, req.ProductID); err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+
 		// Load Aggregate Root
 		product, err := s.cmdRepo.GetProductByID(txCtx, req.ProductID)
 
@@ -220,6 +226,10 @@ func (s *productCommandService) AddVariant(ctx context.Context, userID uint, req
 			attr[i] = domain.VariantAttribute{
 				ID: a,
 			}
+		}
+
+		if clash := product.ActiveVariantWithOptions(attr); clash != nil {
+			return sameOptionsConflict(clash)
 		}
 
 		// AttributeValueIDs are linked via the join table in the entity layer
@@ -316,33 +326,37 @@ func (s *productCommandService) saveProductEvent(ctx context.Context, productID 
 // ตรวจสอบ variant ownership ผ่าน product aggregate
 // เพื่อป้องกัน admin toggle variant ของ product อื่นโดยใช้ known variantID
 func (s *productCommandService) SetVariantActive(ctx context.Context, userID uint, productID uint, variantID uint, active bool) error {
-	// Load aggregate root เพื่อ verify ทั้ง product และ variant ownership
-	product, err := s.cmdRepo.GetProductByID(ctx, productID)
-
-	if err != nil {
-		if errors.Is(err, domain.ErrRecordNotFound) {
-			return errs.NewNotFoundError(fmt.Sprintf("product with ID %d not found", productID))
-		}
-		logs.Error(err)
-		return errs.NewUnexpectedError()
-	}
-
-	// Check variant belongs to this product (domain-level ownership guard)
-	found := false
-
-	for _, v := range product.Variants {
-		if v.ID == variantID {
-			found = true
-			break
-		}
-	}
-
-	if !found {
-		return errs.NewNotFoundError(fmt.Sprintf("variant with ID %d not found in product %d", variantID, productID))
-	}
-
 	// UPDATE is_active + outbox event ใน atomic boundary เดียว → catalog sync สถานะ variant
 	return s.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
+		if err := s.cmdRepo.LockVariantOptions(txCtx, productID); err != nil {
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+
+		// Load aggregate root เพื่อ verify ทั้ง product และ variant ownership
+		product, err := s.cmdRepo.GetProductByID(txCtx, productID)
+		if err != nil {
+			if errors.Is(err, domain.ErrRecordNotFound) {
+				return errs.NewNotFoundError(fmt.Sprintf("product with ID %d not found", productID))
+			}
+			logs.Error(err)
+			return errs.NewUnexpectedError()
+		}
+
+		// Check variant belongs to this product (domain-level ownership guard)
+		i := slices.IndexFunc(product.Variants, func(v domain.ProductVariant) bool { return v.ID == variantID })
+		if i < 0 {
+			return errs.NewNotFoundError(fmt.Sprintf("variant with ID %d not found in product %d", variantID, productID))
+		}
+
+		// เปิดขายกลับมาก็ทำให้ตัวเลือกซ้ำได้ เช่น ปิด M ตัวเก่า เพิ่ม M ตัวใหม่ แล้วเปิดตัวเก่าอีกที
+		// เช็คเฉพาะตัวที่ปิดอยู่ ข้อมูลเก่าที่ซ้ำอยู่ก่อนแล้วจะได้ไม่ติด error ทั้งที่ไม่มีอะไรเปลี่ยน
+		if v := product.Variants[i]; active && !v.IsActive {
+			if clash := product.ActiveVariantWithOptions(v.Attributes); clash != nil {
+				return sameOptionsConflict(clash)
+			}
+		}
+
 		if err := s.cmdRepo.SetVariantActive(txCtx, variantID, active); err != nil {
 			logs.Error(err)
 			return errs.NewUnexpectedError()
@@ -356,6 +370,10 @@ func (s *productCommandService) SetVariantActive(ctx context.Context, userID uin
 		}
 		return s.saveProductEvent(txCtx, productID, evt)
 	})
+}
+
+func sameOptionsConflict(clash *domain.ProductVariant) error {
+	return errs.NewConflictError(fmt.Sprintf("active variant %q (SKU %q) already has the same options", clash.NameVariant, clash.Sku))
 }
 
 // USE CASE: AdjustStock (Admin)
