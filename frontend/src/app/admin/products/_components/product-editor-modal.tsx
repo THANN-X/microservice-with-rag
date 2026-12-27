@@ -38,6 +38,8 @@ export function ProductEditorModal({
   const [tab, setTab] = useState<EditorTab>(initialTab);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
+  // นับที่ modal ไม่ใช่ในตัว uploader — สลับแท็บแล้ว uploader ถูกถอดออก แต่รูปยังอัปอยู่
+  const [pendingUploads, setPendingUploads] = useState(0);
 
   useEffect(() => {
     if (open) setTab(initialTab);
@@ -122,10 +124,14 @@ export function ProductEditorModal({
                 </button>
                 <button
                   onClick={handleSaveAll}
-                  disabled={draft.saving || totalChanges === 0}
+                  disabled={draft.saving || pendingUploads > 0 || totalChanges === 0}
                   className="gradient-primary rounded-xl px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-primary/25 transition-all hover:shadow-xl disabled:opacity-50"
                 >
-                  {draft.saving ? "กำลังบันทึก..." : "บันทึกการเปลี่ยนแปลง"}
+                  {draft.saving
+                    ? "กำลังบันทึก..."
+                    : pendingUploads > 0
+                      ? "รอรูปอัปโหลด..."
+                      : "บันทึกการเปลี่ยนแปลง"}
                 </button>
               </div>
             </div>
@@ -152,7 +158,8 @@ export function ProductEditorModal({
             onProductImagesChange={draft.setProductImages}
             productImagesChanged={draft.productImagesChanged}
             variantDiff={draft.variantDiff}
-            onVariantImagesChange={(id, urls) => draft.setDraft(id, { images: urls })}
+            onVariantImagesChange={draft.updateVariantImages}
+            onPendingChange={(delta) => setPendingUploads((n) => n + delta)}
           />
         )}
 
