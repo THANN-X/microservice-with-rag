@@ -25,6 +25,10 @@ type ProductCommandRepository interface {
 	// caller ต้องเรียก product.MarkAsDeleted() ก่อนส่งเข้ามา
 	DeleteProduct(ctx context.Context, product *domain.Product) error
 
+	// LockVariantOptions ให้คำสั่งที่เช็คตัวเลือกซ้ำของสินค้าเดียวกันทำทีละคำสั่ง จนจบ TX
+	// ต้องเรียกก่อน GetProductByID ไม่งั้นจะเช็คกับข้อมูลเก่า
+	LockVariantOptions(ctx context.Context, productID uint) error
+
 	AddVariant(ctx context.Context, variant *domain.ProductVariant) error
 	UpdateStock(ctx context.Context, variantID uint, newStock int) error
 

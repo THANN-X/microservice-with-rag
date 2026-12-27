@@ -282,6 +282,17 @@ func (r *productRepository) DeleteProduct(ctx context.Context, product *domain.P
 	return r.SaveDomainEvents(ctx, product)
 }
 
+// LockVariantOptions: ถ้าไม่ lock คนสองคนเพิ่ม Size M พร้อมกัน ต่างคนต่างเช็คว่ายังไม่มี แล้วได้ M สองตัว
+//
+// WHY advisory lock ไม่ใช่ SELECT ... FOR UPDATE ที่แถว product?
+//   - การแก้ราคา/รูป variant เขียนแถว variant ก่อนแล้วค่อยเขียนแถว product
+//     ถ้าเรา lock product ก่อนแล้วค่อยเขียน variant ลำดับจะสวนกัน → deadlock
+//     (หน้าแก้ไขสินค้ายิงแก้ราคากับสถานะของ variant เดียวกันพร้อมกันอยู่แล้ว)
+//   - lock นี้ปล่อยเองตอนจบ TX ทั้ง commit และ rollback
+func (r *productRepository) LockVariantOptions(ctx context.Context, productID uint) error {
+	return r.GetDB(ctx).Exec("SELECT pg_advisory_xact_lock(hashtext('product_variant_options'), ?)", productID).Error
+}
+
 func (r *productRepository) AddVariant(ctx context.Context, variant *domain.ProductVariant) error {
 	vEntity := entity.ToProductVariantEntity(variant)
 

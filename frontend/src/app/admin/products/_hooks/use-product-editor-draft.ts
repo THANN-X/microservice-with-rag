@@ -16,6 +16,7 @@ import { toUserMessage } from "@/lib/errors";
 import type {
   Product,
   Variant,
+  VariantOption,
   AdjustStockRequest,
   SetProductActiveRequest,
   SetVariantActiveRequest,
@@ -36,8 +37,9 @@ export type VariantDraft = {
 /**
  * op หนึ่งชิ้น = API call หนึ่งครั้ง
  * label ใช้บอกผู้ใช้ว่าอันไหนพัง, commit เลื่อน baseline ตามค่าที่ส่ง (เรียกเฉพาะ op ที่สำเร็จ)
+ * first = ต้องเสร็จก่อนค่อยส่งตัวอื่น
  */
-type SaveOp = { label: string; run: () => Promise<unknown>; commit: () => void };
+type SaveOp = { label: string; run: () => Promise<unknown>; commit: () => void; first?: boolean };
 
 /** ค่าล่าสุดที่รู้ว่าอยู่ใน DB — ใช้เทียบว่าฟอร์มมีอะไรที่ยังไม่ได้บันทึก */
 type Baseline = {
@@ -71,16 +73,26 @@ export type VariantDiff = {
   priceInvalid: boolean;
   /** ช่องสต็อกว่าง / ไม่ใช่ตัวเลข / ไม่เกิน 0 */
   stockInvalid: boolean;
+  /** กำลังเปิดขายตัวนี้ แต่มีตัวอื่นที่เปิดขายและตัวเลือกเหมือนกัน — backend ไม่รับ */
+  twin?: Variant;
 };
 
 export type SaveResult =
   | { status: "blocked"; tab: EditorTab; text: string }
   | { status: "noop" }
   | { status: "ok"; count: number }
-  | { status: "error"; text: string };
+  /** savedCount > 0 = พังแค่บางส่วน ที่เหลือลง DB ไปแล้ว */
+  | { status: "error"; text: string; savedCount: number };
 
 const sameUrls = (a: string[], b: string[]) =>
   a.length === b.length && a.every((u, i) => u === b[i]);
+
+/** ตัวเลือกชุดเดียวกันไหม ไม่สนลำดับ: [แดง, M] = [M, แดง] */
+export function sameOptions(a: VariantOption[] = [], b: VariantOption[] = []) {
+  const has = (list: VariantOption[], o: VariantOption) =>
+    list.some((x) => x.name === o.name && x.value === o.value);
+  return a.every((o) => has(b, o)) && b.every((o) => has(a, o));
+}
 
 export function useProductEditorDraft(product: Product | null) {
   const [name, setName] = useState("");
@@ -167,12 +179,19 @@ export function useProductEditorDraft(product: Product | null) {
         const stockNum = parseInt(d.newStock);
         const price = priceNum !== v.price;
         const stock = stockNum !== v.stock;
+        const active = (v.is_active ?? true) !== d.is_active;
         return {
           v,
           draft: d,
           price,
           stock,
-          active: (v.is_active ?? true) !== d.is_active,
+          active,
+          twin:
+            active && d.is_active
+              ? variants.find(
+                  (o) => o.id !== v.id && drafts[o.id]?.is_active && sameOptions(o.options, v.options)
+                )
+              : undefined,
           images: !sameUrls(d.images, v.image_urls ?? []),
           needsReason: stock && !d.stockReason.trim(),
           // เขียนเป็น !(x > 0) ไม่ใช่ x <= 0 เพราะ NaN <= 0 เป็น false — ค่าว่างจะรอดด่านไปได้
@@ -209,6 +228,11 @@ export function useProductEditorDraft(product: Product | null) {
       blockers.push({ tab: "variants", text: `สต็อกของ "${d.v.name}" ต้องเป็นตัวเลขมากกว่า 0` });
     if (d.priceInvalid)
       blockers.push({ tab: "variants", text: `ราคาของ "${d.v.name}" ต้องเป็นตัวเลขมากกว่า 0` });
+    if (d.twin)
+      blockers.push({
+        tab: "variants",
+        text: `เปิดขาย "${d.v.name}" ไม่ได้ — ตัวเลือกซ้ำกับ "${d.twin.name}" ที่เปิดขายอยู่`,
+      });
   });
 
   /** แปลงสิ่งที่เปลี่ยนเป็นรายการ API call */
@@ -284,6 +308,8 @@ export function useProductEditorDraft(product: Product | null) {
               is_active: draft.is_active,
             } as SetVariantActiveRequest),
           commit: () => commitVariant(d.v.id, { is_active: draft.is_active }),
+          // สลับตัวที่ตัวเลือกเหมือนกัน (ปิด A เปิด B) ในครั้งเดียว: ถ้าเปิด B ถึงก่อน backend จะไม่รับ
+          first: !draft.is_active,
         });
       }
       if (d.images) {
@@ -306,13 +332,17 @@ export function useProductEditorDraft(product: Product | null) {
       // คืน tab ที่ติดปัญหาไปด้วย ฝั่ง UI จะได้พาผู้ใช้ไปแท็บนั้นเลย ไม่ต้องให้ไล่หาเอง
       return { status: "blocked", tab: blockers[0].tab, text: blockers[0].text };
     }
-    const ops = buildOps();
-    if (ops.length === 0) return { status: "noop" };
+    const allOps = buildOps();
+    if (allOps.length === 0) return { status: "noop" };
+    const firstOps = allOps.filter((o) => o.first);
+    const ops = [...firstOps, ...allOps.filter((o) => !o.first)];
 
     setSaving(true);
     // allSettled (ไม่ใช่ all): ถ้ามีบางตัวพัง ต้องรู้ว่าตัวไหนสำเร็จตัวไหนไม่สำเร็จ
     // ไม่งั้นจะรายงานว่า "บันทึกไม่สำเร็จ" ทั้งที่ 4 ใน 5 ผ่านไปแล้ว
-    const results = await Promise.allSettled(ops.map((o) => o.run()));
+    const runAll = (list: SaveOp[]) => Promise.allSettled(list.map((o) => o.run()));
+    const results = await runAll(firstOps);
+    results.push(...(await runAll(ops.slice(firstOps.length))));
     const failed = ops.filter((_, i) => results[i].status === "rejected");
     const succeeded = ops.filter((_, i) => results[i].status === "fulfilled");
     succeeded.forEach((o) => o.commit());
@@ -325,6 +355,7 @@ export function useProductEditorDraft(product: Product | null) {
       | undefined;
     return {
       status: "error",
+      savedCount: succeeded.length,
       text:
         succeeded.length > 0
           ? `บันทึกสำเร็จ ${succeeded.length} รายการ แต่ไม่สำเร็จ: ${failed
