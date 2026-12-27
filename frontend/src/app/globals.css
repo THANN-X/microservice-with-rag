@@ -78,8 +78,12 @@
 }
 
 /* ── Base resets ── */
-* {
-  border-color: transparent;
+/* WHY @layer base? CSS ที่อยู่นอก layer ชนะทุก layer เสมอ
+   ถ้าวางไว้ข้างนอก กฎนี้จะทับ border-* ของ Tailwind ทุกตัว เส้นขอบจะหายทั้งเว็บ */
+@layer base {
+  * {
+    border-color: transparent;
+  }
 }
 
 html {
