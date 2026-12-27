@@ -213,7 +213,8 @@ function CategoryRow({
     try {
       await adminCategoryService.update(cat.id, {
         name: editName.trim(),
-        slug: toSlug(editName),
+        // ส่ง slug เดิมกลับไป — ฟอร์มนี้แก้แค่ชื่อ ถ้าสร้างใหม่จากชื่อ slug ที่ตั้งเองจะหาย
+        slug: cat.slug,
         is_active: isActive,
         ...(cat.parent_id !== null && { parent_id: cat.parent_id }),
       });
