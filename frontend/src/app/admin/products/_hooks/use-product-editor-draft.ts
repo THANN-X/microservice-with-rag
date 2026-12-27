@@ -127,6 +127,13 @@ export function useProductEditorDraft(product: Product | null) {
     []
   );
 
+  /** แยกจาก setDraft เพราะรูปมาจาก upload ที่เสร็จทีหลัง — ต้องคำนวณจากรายการล่าสุด ไม่ใช่ตอนเริ่มอัป */
+  const updateVariantImages = useCallback(
+    (id: number, update: (prev: string[]) => string[]) =>
+      setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], images: update(prev[id].images) } })),
+    []
+  );
+
   const commitBase = (patch: Partial<Baseline>) =>
     setBaseline((prev) => prev && { ...prev, ...patch });
   const commitVariant = (id: number, patch: Partial<Variant>) =>
@@ -337,7 +344,7 @@ export function useProductEditorDraft(product: Product | null) {
     categoryId, setCategoryId,
     isActive, setIsActive,
     productImages, setProductImages,
-    drafts, setDraft,
+    drafts, setDraft, updateVariantImages,
     // ผลการเทียบกับของเดิม
     variants,
     variantDiff,

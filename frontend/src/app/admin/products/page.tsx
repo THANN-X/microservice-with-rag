@@ -158,8 +158,10 @@ export default function AdminProductsPage() {
         />
       </div>
 
-      {/* Modals */}
+      {/* Modals
+          key: เปลี่ยนสินค้าหรือปิด-เปิดใหม่ = ฟอร์มตัวใหม่ รูปที่ฟอร์มเก่ายังอัปไม่เสร็จจะไม่มาลงฟอร์มนี้ */}
       <AddProductModal
+        key={addOpen ? "add-open" : "add-closed"}
         open={addOpen}
         onClose={() => setAddOpen(false)}
         categories={list.flatCategories}
@@ -170,6 +172,7 @@ export default function AdminProductsPage() {
         }}
       />
       <ProductEditorModal
+        key={editTarget?.product.id ?? "edit-closed"}
         open={!!editTarget}
         product={editTarget?.product ?? null}
         initialTab={editTarget?.tab ?? "general"}
