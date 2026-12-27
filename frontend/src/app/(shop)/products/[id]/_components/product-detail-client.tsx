@@ -114,12 +114,18 @@ export default function ProductDetailClient({ product }: ProductDetailClientProp
     if (!selectedVariant) return;
     setIsBuying(true);
     try {
-      await addItem(selectedVariant.id, quantity, {
+      const added = await addItem(selectedVariant.id, quantity, {
         name: product.name,
         price: selectedVariant.price,
         image: product.image_urls?.[0],
         sku: selectedVariant.sku,
       });
+      // เพิ่มไม่สำเร็จ → อยู่หน้าเดิม (addItem ขึ้น toast ให้แล้ว)
+      // ถ้าไปต่อ ลูกค้าจะเจอหน้าจ่ายเงินที่มีแต่ของเก่าในตะกร้า ไม่มีชิ้นที่เพิ่งกดซื้อ
+      if (!added) {
+        setIsBuying(false);
+        return;
+      }
       // After successfully adding, redirect to checkout
       if (isGuest) {
         router.push("/login?callbackUrl=/checkout");

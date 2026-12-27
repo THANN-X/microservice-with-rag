@@ -43,6 +43,8 @@ type variantInfoRes struct {
 	VariantName string  `json:"variant_name"`
 	Price       float64 `json:"price"`
 	ImageURL    string  `json:"image_url"`
+	// catalog รุ่นเก่าไม่ส่ง field นี้ → ได้ false → ไม่รับ order (ยอมขายไม่ได้ชั่วคราว ดีกว่าขายของที่ปิดไปแล้ว)
+	IsSellable bool `json:"is_sellable"`
 }
 
 // GetVariantSnapshot เรียก catalog_service เพื่อดึง price + product snapshot
@@ -81,5 +83,6 @@ func (c *catalogHTTPClient) GetVariantSnapshot(ctx context.Context, variantID ui
 		VariantName: res.VariantName,
 		Price:       res.Price,
 		ImageURL:    res.ImageURL,
+		IsSellable:  res.IsSellable,
 	}, nil
 }
