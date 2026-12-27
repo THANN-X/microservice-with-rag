@@ -17,6 +17,7 @@ export function EditorVariantsTab({
   attributes,
   onVariantAdded,
   onVariantAddError,
+  onSavingChange,
 }: {
   productId: number;
   variantDiff: VariantDiff[];
@@ -24,6 +25,7 @@ export function EditorVariantsTab({
   attributes: Attribute[];
   onVariantAdded: (message: string) => void;
   onVariantAddError: (message: string) => void;
+  onSavingChange: (saving: boolean) => void;
 }) {
   return (
     <div className="space-y-4">
@@ -146,6 +148,7 @@ export function EditorVariantsTab({
         attributes={attributes}
         onAdded={onVariantAdded}
         onError={onVariantAddError}
+        onSavingChange={onSavingChange}
       />
     </div>
   );

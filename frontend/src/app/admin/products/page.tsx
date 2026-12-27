@@ -28,6 +28,9 @@ export default function AdminProductsPage() {
   const [addOpen, setAddOpen] = useState(false);
   // editTarget เก็บทั้งสินค้าและแท็บที่จะเปิด — ปุ่มรูปภาพในตารางจึงกระโดดเข้าแท็บรูปได้เลย
   const [editTarget, setEditTarget] = useState<{ product: Product; tab: EditorTab } | null>(null);
+  // สินค้าที่กำลังบันทึกอยู่ (ปิด modal ไปแล้วก็ยังนับ) → ล็อกปุ่มแก้ไขในตารางไว้ก่อน
+  // WHY: เปิดซ้ำตอนนี้จะได้ฟอร์มค่าเก่า แก้แค่รายละเอียดแล้วบันทึก = ชื่อเก่าถูกส่งไปทับชื่อที่เพิ่งบันทึก
+  const [savingIds, setSavingIds] = useState<number[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<Product | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -147,6 +150,7 @@ export default function AdminProductsPage() {
           onClearFilters={list.clearFilters}
           onEdit={(product, tab) => setEditTarget({ product, tab })}
           onDelete={setConfirmDelete}
+          savingIds={savingIds}
         />
         <PaginationBar
           page={list.page}
@@ -181,8 +185,17 @@ export default function AdminProductsPage() {
         onClose={() => setEditTarget(null)}
         onSaved={(m) => {
           list.refetch();
-          setEditTarget(null);
+          // ปิดเฉพาะ modal รอบที่กดบันทึก — A บันทึกเสร็จช้าหลังผู้ใช้เปิด B ไปแล้ว ต้องไม่ปิด B
+          setEditTarget((current) => (current === editTarget ? null : current));
           flashSuccess(m);
+        }}
+        onSavingChange={(saving) => {
+          const id = editTarget?.product.id;
+          if (id === undefined) return;
+          // เอาออกทีละตัว ไม่ใช่ทุกตัวที่ id ตรง — บันทึกกับเพิ่ม variant ทำพร้อมกันได้ ต้องเสร็จทั้งคู่ถึงปลดล็อก
+          setSavingIds((prev) =>
+            saving ? [...prev, id] : prev.filter((_, i) => i !== prev.indexOf(id))
+          );
         }}
       />
       <ConfirmDialog

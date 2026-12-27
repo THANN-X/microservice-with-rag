@@ -24,6 +24,7 @@ export function ProductEditorModal({
   attributes,
   onClose,
   onSaved,
+  onSavingChange,
 }: {
   open: boolean;
   product: Product | null;
@@ -33,6 +34,8 @@ export function ProductEditorModal({
   onClose: () => void;
   /** เรียกเมื่อบันทึกสำเร็จ — page จะ refetch, ปิด modal แล้วโชว์ banner ข้อความนี้ */
   onSaved: (message: string) => void;
+  /** เริ่ม/จบการบันทึกหรือเพิ่ม variant — ถูกเรียกตอนจบแม้ modal จะปิดไปก่อนแล้ว */
+  onSavingChange: (saving: boolean) => void;
 }) {
   const draft = useProductEditorDraft(product);
   const [tab, setTab] = useState<EditorTab>(initialTab);
@@ -58,7 +61,9 @@ export function ProductEditorModal({
   }, [totalChanges, onClose]);
 
   const handleSaveAll = async () => {
+    onSavingChange(true);
     const result = await draft.save();
+    onSavingChange(false);
     switch (result.status) {
       case "blocked":
         // พาไปแท็บที่ติดปัญหาให้เลย ไม่ต้องให้ผู้ใช้ไล่หาเอง
@@ -173,6 +178,7 @@ export function ProductEditorModal({
             attributes={attributes}
             onVariantAdded={onSaved}
             onVariantAddError={(text) => setMsg({ ok: false, text })}
+            onSavingChange={onSavingChange}
           />
         )}
       </ModalShell>

@@ -25,12 +25,15 @@ export function AddVariantForm({
   attributes,
   onAdded,
   onError,
+  onSavingChange,
 }: {
   productId: number;
   attributes: Attribute[];
   /** เพิ่มสำเร็จ — ฝั่ง page จะ refetch, ปิด modal แล้วโชว์ banner */
   onAdded: (message: string) => void;
   onError: (message: string) => void;
+  /** เริ่ม/จบการเพิ่ม — page ใช้ล็อกปุ่มแก้ไขของสินค้านี้ในตาราง */
+  onSavingChange: (saving: boolean) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [form, setForm] = useState(EMPTY_VARIANT_FORM);
@@ -48,6 +51,7 @@ export function AddVariantForm({
     if (!form.sku.trim()) return;
     const label = form.name.trim() || form.sku.trim();
     setSaving(true);
+    onSavingChange(true);
     try {
       await adminProductService.addVariant(productId, {
         sku: form.sku.trim(),
@@ -63,6 +67,7 @@ export function AddVariantForm({
       onError(toUserMessage(err, "เพิ่ม variant ไม่สำเร็จ — ตรวจสอบว่า SKU ไม่ซ้ำ"));
     } finally {
       setSaving(false);
+      onSavingChange(false);
     }
   };
 
