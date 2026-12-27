@@ -117,8 +117,8 @@ body {
 /* ── Glass nav utility ── */
 .glass-nav {
   background: rgba(218, 253, 253, 0.7);
+  /* ไม่ต้องเขียน -webkit- เอง: ถ้าเขียน ตอน build จะเหลือแต่ตัว -webkit- ซึ่ง Chrome ไม่รู้จัก */
   backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
 }
 
 /* ── Editorial solid color ── */
