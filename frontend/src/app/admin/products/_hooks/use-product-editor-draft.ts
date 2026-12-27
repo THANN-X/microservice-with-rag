@@ -1,7 +1,7 @@
 /**
  * use-product-editor-draft.ts — สมองของ modal แก้ไขสินค้า (ไม่มี JSX เลย)
  *
- * What: เก็บค่าที่ผู้ใช้แก้เป็น draft → เทียบกับ product เดิมว่าอะไรเปลี่ยน →
+ * What: เก็บค่าที่ผู้ใช้แก้เป็น draft → เทียบกับ baseline (ค่าที่อยู่ใน DB) ว่าอะไรเปลี่ยน →
  *       แปลงส่วนที่เปลี่ยนเป็น "op" (1 op = 1 API call) แล้วยิงพร้อมกันทีเดียว
  * Why:  ตรรกะส่วนนี้คือหัวใจของหน้าแก้ไขสินค้า (โดยเฉพาะการกันยิง adjustStock ซ้ำ
  *       ซึ่งถ้าพลาดจะสร้างประวัติปรับสต็อกซ้ำในระบบ) — แยกออกจาก JSX เพื่อให้
@@ -16,6 +16,7 @@ import { toUserMessage } from "@/lib/errors";
 import type {
   Product,
   Variant,
+  VariantOption,
   AdjustStockRequest,
   SetProductActiveRequest,
   SetVariantActiveRequest,
@@ -33,8 +34,31 @@ export type VariantDraft = {
   images: string[];
 };
 
-/** op หนึ่งชิ้น = API call หนึ่งครั้ง — key ใช้กันยิงซ้ำตอน retry, label ใช้บอกผู้ใช้ว่าอันไหนพัง */
-type SaveOp = { key: string; label: string; run: () => Promise<unknown> };
+/**
+ * op หนึ่งชิ้น = API call หนึ่งครั้ง
+ * label ใช้บอกผู้ใช้ว่าอันไหนพัง, commit เลื่อน baseline ตามค่าที่ส่ง (เรียกเฉพาะ op ที่สำเร็จ)
+ * first = ต้องเสร็จก่อนค่อยส่งตัวอื่น
+ */
+type SaveOp = { label: string; run: () => Promise<unknown>; commit: () => void; first?: boolean };
+
+/** ค่าล่าสุดที่รู้ว่าอยู่ใน DB — ใช้เทียบว่าฟอร์มมีอะไรที่ยังไม่ได้บันทึก */
+type Baseline = {
+  name: string;
+  description: string;
+  categoryId: number | "";
+  isActive: boolean;
+  images: string[];
+  variants: Variant[];
+};
+
+const toBaseline = (p: Product): Baseline => ({
+  name: p.name,
+  description: p.description ?? "",
+  categoryId: p.categories?.[0]?.id ?? "",
+  isActive: p.is_active ?? true,
+  images: p.image_urls ?? [],
+  variants: p.variants ?? [],
+});
 
 export type VariantDiff = {
   v: Variant;
@@ -49,16 +73,26 @@ export type VariantDiff = {
   priceInvalid: boolean;
   /** ช่องสต็อกว่าง / ไม่ใช่ตัวเลข / ไม่เกิน 0 */
   stockInvalid: boolean;
+  /** กำลังเปิดขายตัวนี้ แต่มีตัวอื่นที่เปิดขายและตัวเลือกเหมือนกัน — backend ไม่รับ */
+  twin?: Variant;
 };
 
 export type SaveResult =
   | { status: "blocked"; tab: EditorTab; text: string }
   | { status: "noop" }
   | { status: "ok"; count: number }
-  | { status: "error"; text: string };
+  /** savedCount > 0 = พังแค่บางส่วน ที่เหลือลง DB ไปแล้ว */
+  | { status: "error"; text: string; savedCount: number };
 
 const sameUrls = (a: string[], b: string[]) =>
   a.length === b.length && a.every((u, i) => u === b[i]);
+
+/** ตัวเลือกชุดเดียวกันไหม ไม่สนลำดับ: [แดง, M] = [M, แดง] */
+export function sameOptions(a: VariantOption[] = [], b: VariantOption[] = []) {
+  const has = (list: VariantOption[], o: VariantOption) =>
+    list.some((x) => x.name === o.name && x.value === o.value);
+  return a.every((o) => has(b, o)) && b.every((o) => has(a, o));
+}
 
 export function useProductEditorDraft(product: Product | null) {
   const [name, setName] = useState("");
@@ -67,23 +101,27 @@ export function useProductEditorDraft(product: Product | null) {
   const [isActive, setIsActive] = useState(true);
   const [productImages, setProductImages] = useState<string[]>([]);
   const [drafts, setDrafts] = useState<Record<number, VariantDraft>>({});
-  // op ที่สำเร็จไปแล้วตอน save รอบก่อน — กันยิงซ้ำถ้าผู้ใช้กดบันทึกอีกรอบหลังบางตัวพัง
-  // (สำคัญกับ adjustStock เพราะยิงซ้ำ = สร้างประวัติปรับสต็อกซ้ำ)
-  const [doneOps, setDoneOps] = useState<Set<string>>(new Set());
+  // save พังบางส่วน → เลื่อน baseline เฉพาะ op ที่สำเร็จ แล้วให้ diff ตัดสินเองว่ารอบหน้าต้องส่งอะไร
+  //   ค่าเท่าเดิม → ไม่มี diff → ไม่ยิงซ้ำ (สำคัญกับ adjustStock เพราะยิงซ้ำ = ประวัติปรับสต็อกซ้ำ)
+  //   แก้ช่องเดิมอีกครั้ง → มี diff → ส่งค่าใหม่
+  // WHY ไม่จำแค่ชื่อ op ที่สำเร็จ: 300 → 350 (ผ่าน) → 360 จะถูกมองว่า "ราคาส่งไปแล้ว" ค่า 360 หายเงียบ
+  const [baseline, setBaseline] = useState<Baseline | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const variants = useMemo(() => product?.variants ?? [], [product]);
+  const variants = useMemo(() => baseline?.variants ?? [], [baseline]);
 
   /* ── โหลดค่าเริ่มต้นจาก product ทุกครั้งที่เปลี่ยนตัวที่แก้ ── */
   useEffect(() => {
     if (!product) return;
-    setName(product.name);
-    setDescription(product.description ?? "");
-    setCategoryId(product.categories?.[0]?.id ?? "");
-    setIsActive(product.is_active ?? true);
-    setProductImages(product.image_urls ?? []);
+    const base = toBaseline(product);
+    setBaseline(base);
+    setName(base.name);
+    setDescription(base.description);
+    setCategoryId(base.categoryId);
+    setIsActive(base.isActive);
+    setProductImages(base.images);
     const init: Record<number, VariantDraft> = {};
-    (product.variants ?? []).forEach((v) => {
+    base.variants.forEach((v) => {
       init[v.id] = {
         price: String(v.price),
         newStock: String(v.stock),
@@ -93,7 +131,6 @@ export function useProductEditorDraft(product: Product | null) {
       };
     });
     setDrafts(init);
-    setDoneOps(new Set());
   }, [product]);
 
   const setDraft = useCallback(
@@ -102,10 +139,28 @@ export function useProductEditorDraft(product: Product | null) {
     []
   );
 
+  /** แยกจาก setDraft เพราะรูปมาจาก upload ที่เสร็จทีหลัง — ต้องคำนวณจากรายการล่าสุด ไม่ใช่ตอนเริ่มอัป */
+  const updateVariantImages = useCallback(
+    (id: number, update: (prev: string[]) => string[]) =>
+      setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], images: update(prev[id].images) } })),
+    []
+  );
+
+  const commitBase = (patch: Partial<Baseline>) =>
+    setBaseline((prev) => prev && { ...prev, ...patch });
+  const commitVariant = (id: number, patch: Partial<Variant>) =>
+    setBaseline(
+      (prev) =>
+        prev && {
+          ...prev,
+          variants: prev.variants.map((v) => (v.id === id ? { ...v, ...patch } : v)),
+        }
+    );
+
   /* ── diff: อะไรเปลี่ยนไปบ้าง ── */
-  const generalChanged = product ? name !== product.name || description !== (product.description ?? "") || categoryId !== (product.categories?.[0]?.id ?? "") : false;
-  const activeChanged = product ? isActive !== (product.is_active ?? true) : false;
-  const productImagesChanged = product ? !sameUrls(productImages, product.image_urls ?? []) : false;
+  const generalChanged = baseline ? name !== baseline.name || description !== baseline.description || categoryId !== baseline.categoryId : false;
+  const activeChanged = baseline ? isActive !== baseline.isActive : false;
+  const productImagesChanged = baseline ? !sameUrls(productImages, baseline.images) : false;
 
   const variantDiff: VariantDiff[] = useMemo(
     () =>
@@ -124,12 +179,19 @@ export function useProductEditorDraft(product: Product | null) {
         const stockNum = parseInt(d.newStock);
         const price = priceNum !== v.price;
         const stock = stockNum !== v.stock;
+        const active = (v.is_active ?? true) !== d.is_active;
         return {
           v,
           draft: d,
           price,
           stock,
-          active: (v.is_active ?? true) !== d.is_active,
+          active,
+          twin:
+            active && d.is_active
+              ? variants.find(
+                  (o) => o.id !== v.id && drafts[o.id]?.is_active && sameOptions(o.options, v.options)
+                )
+              : undefined,
           images: !sameUrls(d.images, v.image_urls ?? []),
           needsReason: stock && !d.stockReason.trim(),
           // เขียนเป็น !(x > 0) ไม่ใช่ x <= 0 เพราะ NaN <= 0 เป็น false — ค่าว่างจะรอดด่านไปได้
@@ -166,15 +228,19 @@ export function useProductEditorDraft(product: Product | null) {
       blockers.push({ tab: "variants", text: `สต็อกของ "${d.v.name}" ต้องเป็นตัวเลขมากกว่า 0` });
     if (d.priceInvalid)
       blockers.push({ tab: "variants", text: `ราคาของ "${d.v.name}" ต้องเป็นตัวเลขมากกว่า 0` });
+    if (d.twin)
+      blockers.push({
+        tab: "variants",
+        text: `เปิดขาย "${d.v.name}" ไม่ได้ — ตัวเลือกซ้ำกับ "${d.twin.name}" ที่เปิดขายอยู่`,
+      });
   });
 
-  /** แปลงสิ่งที่เปลี่ยนเป็นรายการ API call — ตัด op ที่สำเร็จไปแล้วรอบก่อนออก */
+  /** แปลงสิ่งที่เปลี่ยนเป็นรายการ API call */
   const buildOps = (): SaveOp[] => {
     if (!product) return [];
     const ops: SaveOp[] = [];
     if (generalChanged) {
       ops.push({
-        key: "general",
         label: "ข้อมูลทั่วไป",
         run: () =>
           adminProductService.updateGeneralInfo(product.id, {
@@ -182,72 +248,82 @@ export function useProductEditorDraft(product: Product | null) {
             description: description.trim(),
             category_ids: [Number(categoryId)],
           } as UpdateProductGeneralInfoRequest),
+        // เก็บค่าตามที่อยู่ในฟอร์ม (ยังไม่ trim) ไม่งั้นช่องว่างท้ายชื่อจะค้างเป็น "ยังไม่บันทึก"
+        commit: () => commitBase({ name, description, categoryId }),
       });
     }
     if (activeChanged) {
       ops.push({
-        key: "active",
         label: "สถานะสินค้า",
         run: () =>
           adminProductService.setProductActive(product.id, {
             is_active: isActive,
           } as SetProductActiveRequest),
+        commit: () => commitBase({ isActive }),
       });
     }
     if (productImagesChanged) {
       ops.push({
-        key: "images",
         label: "รูปภาพสินค้า",
         run: () =>
           adminProductService.updateProductImages(product.id, { image_urls: productImages }),
+        commit: () => commitBase({ images: productImages }),
       });
     }
     variantDiff.forEach((d) => {
       const draft = d.draft;
       if (!draft) return;
       if (d.price) {
+        const price = parseFloat(draft.price);
         ops.push({
-          key: `price-${d.v.id}`,
           label: `ราคา "${d.v.name}"`,
           run: () =>
             adminProductService.updateVariantPrice(product.id, d.v.id, {
-              new_price: parseFloat(draft.price),
+              new_price: price,
             } as UpdateVariantPriceRequest),
+          commit: () => commitVariant(d.v.id, { price }),
         });
       }
       if (d.stock) {
+        const stock = parseInt(draft.newStock);
         ops.push({
-          key: `stock-${d.v.id}`,
           label: `สต็อก "${d.v.name}"`,
           run: () =>
             adminProductService.adjustStock(product.id, d.v.id, {
-              new_stock: parseInt(draft.newStock),
+              new_stock: stock,
               reason: draft.stockReason.trim(),
             } as AdjustStockRequest),
+          commit: () => {
+            commitVariant(d.v.id, { stock });
+            // เหตุผลนี้ถูกบันทึกคู่กับการปรับครั้งนี้แล้ว — ปรับอีกครั้งต้องกรอกเหตุผลใหม่
+            setDraft(d.v.id, { stockReason: "" });
+          },
         });
       }
       if (d.active) {
         ops.push({
-          key: `vactive-${d.v.id}`,
           label: `สถานะ "${d.v.name}"`,
           run: () =>
             adminProductService.setVariantActive(product.id, d.v.id, {
               is_active: draft.is_active,
             } as SetVariantActiveRequest),
+          commit: () => commitVariant(d.v.id, { is_active: draft.is_active }),
+          // สลับตัวที่ตัวเลือกเหมือนกัน (ปิด A เปิด B) ในครั้งเดียว: ถ้าเปิด B ถึงก่อน backend จะไม่รับ
+          first: !draft.is_active,
         });
       }
       if (d.images) {
         ops.push({
-          key: `vimages-${d.v.id}`,
           label: `รูปภาพ "${d.v.name}"`,
           run: () =>
             adminProductService.updateVariantImages(product.id, d.v.id, {
               image_urls: draft.images,
             }),
+          commit: () => commitVariant(d.v.id, { image_urls: draft.images }),
         });
       }
     });
-    return ops.filter((o) => !doneOps.has(o.key));
+    return ops;
   };
 
   const save = async (): Promise<SaveResult> => {
@@ -256,26 +332,30 @@ export function useProductEditorDraft(product: Product | null) {
       // คืน tab ที่ติดปัญหาไปด้วย ฝั่ง UI จะได้พาผู้ใช้ไปแท็บนั้นเลย ไม่ต้องให้ไล่หาเอง
       return { status: "blocked", tab: blockers[0].tab, text: blockers[0].text };
     }
-    const ops = buildOps();
-    if (ops.length === 0) return { status: "noop" };
+    const allOps = buildOps();
+    if (allOps.length === 0) return { status: "noop" };
+    const firstOps = allOps.filter((o) => o.first);
+    const ops = [...firstOps, ...allOps.filter((o) => !o.first)];
 
     setSaving(true);
     // allSettled (ไม่ใช่ all): ถ้ามีบางตัวพัง ต้องรู้ว่าตัวไหนสำเร็จตัวไหนไม่สำเร็จ
     // ไม่งั้นจะรายงานว่า "บันทึกไม่สำเร็จ" ทั้งที่ 4 ใน 5 ผ่านไปแล้ว
-    const results = await Promise.allSettled(ops.map((o) => o.run()));
+    const runAll = (list: SaveOp[]) => Promise.allSettled(list.map((o) => o.run()));
+    const results = await runAll(firstOps);
+    results.push(...(await runAll(ops.slice(firstOps.length))));
     const failed = ops.filter((_, i) => results[i].status === "rejected");
     const succeeded = ops.filter((_, i) => results[i].status === "fulfilled");
+    succeeded.forEach((o) => o.commit());
     setSaving(false);
 
     if (failed.length === 0) return { status: "ok", count: ops.length };
 
-    // จำตัวที่สำเร็จไว้ กดบันทึกซ้ำจะได้ยิงเฉพาะตัวที่พัง
-    setDoneOps((prev) => new Set([...prev, ...succeeded.map((o) => o.key)]));
     const firstErr = results.find((r) => r.status === "rejected") as
       | PromiseRejectedResult
       | undefined;
     return {
       status: "error",
+      savedCount: succeeded.length,
       text:
         succeeded.length > 0
           ? `บันทึกสำเร็จ ${succeeded.length} รายการ แต่ไม่สำเร็จ: ${failed
@@ -295,7 +375,7 @@ export function useProductEditorDraft(product: Product | null) {
     categoryId, setCategoryId,
     isActive, setIsActive,
     productImages, setProductImages,
-    drafts, setDraft,
+    drafts, setDraft, updateVariantImages,
     // ผลการเทียบกับของเดิม
     variants,
     variantDiff,

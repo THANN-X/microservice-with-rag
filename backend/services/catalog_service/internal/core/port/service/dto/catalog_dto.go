@@ -58,4 +58,7 @@ type VariantInfoRes struct {
 	Price       float64  `json:"price"`
 	ImageURL    string   `json:"image_url,omitempty"`
 	ImageURLs   []string `json:"image_urls,omitempty"`
+	// IsSellable = เปิดขายอยู่ทั้งระดับสินค้าและระดับ variant (ไม่เกี่ยวกับ stock)
+	// order_service ปฏิเสธ order ถ้าเป็น false
+	IsSellable bool `json:"is_sellable"`
 }

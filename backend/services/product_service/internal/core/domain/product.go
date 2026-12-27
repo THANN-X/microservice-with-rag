@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"events"
+	"maps"
 	"time"
 )
 
@@ -75,6 +76,11 @@ func NewProduct(name, description string, imageURLs []string, variants []Product
 	}
 	if len(variants) == 0 {
 		return nil, errors.New("product must have at least one variant")
+	}
+	for i := range variants {
+		if findActiveWithOptions(variants[:i], variants[i].Attributes) != nil {
+			return nil, errors.New("two variants cannot have the same options")
+		}
 	}
 
 	// ถ้าผ่านกฎทั้งหมด ค่อยประกอบร่าง
@@ -301,6 +307,36 @@ func (p *Product) CheckStockAvailability(variantID uint, qty int) error {
 		}
 	}
 	return ErrRecordNotFound
+}
+
+// ActiveVariantWithOptions หา variant ที่เปิดขายอยู่และมีตัวเลือกชุดเดียวกับ options (ไม่มี = nil)
+//
+// WHY ห้ามซ้ำ?
+//   - หน้าร้านเลือก variant จากตัวเลือก เช่น Size M ถ้ามี M สองตัว จะได้ตัวแรกเสมอ อีกตัวซื้อไม่ได้เลย
+//
+// WHY นับเฉพาะตัวที่เปิดขาย?
+//   - variant ลบหรือแก้ SKU ไม่ได้ ถ้าใส่ผิดต้องปิดตัวเก่าแล้วเพิ่มตัวใหม่ที่ตัวเลือกเหมือนเดิม
+func (p *Product) ActiveVariantWithOptions(options []VariantAttribute) *ProductVariant {
+	return findActiveWithOptions(p.Variants, options)
+}
+
+func findActiveWithOptions(variants []ProductVariant, options []VariantAttribute) *ProductVariant {
+	want := optionIDs(options)
+	for i := range variants {
+		if variants[i].IsActive && maps.Equal(optionIDs(variants[i].Attributes), want) {
+			return &variants[i]
+		}
+	}
+	return nil
+}
+
+// optionIDs เก็บเป็น set เพราะลำดับไม่สำคัญ: [แดง, M] กับ [M, แดง] คือชุดเดียวกัน
+func optionIDs(options []VariantAttribute) map[uint]bool {
+	ids := make(map[uint]bool, len(options))
+	for _, o := range options {
+		ids[o.ID] = true
+	}
+	return ids
 }
 
 // Add New Variant

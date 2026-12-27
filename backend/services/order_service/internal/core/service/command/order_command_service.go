@@ -70,6 +70,12 @@ func (s *orderCommandService) PlaceOrder(ctx context.Context, customerID uint, r
 		if err != nil {
 			return nil, fmt.Errorf("cannot fetch variant %d from catalog: %w", reqItem.VariantID, err)
 		}
+		// WHY เช็คที่นี่? — หน้าเว็บซ่อนของที่ปิดขายได้ แต่กันคนที่หยิบใส่ตะกร้าไว้ก่อน หรือยิง API ตรงไม่ได้
+		// WHY ไม่ห่อด้วย %w? — httpcore.HandleError ดูแค่ error ชั้นนอกสุด ถ้าห่อไว้ลูกค้าจะได้ 500 แทน 410
+		if !snap.IsSellable {
+			return nil, errs.NewProductInactiveError(fmt.Sprintf(
+				"%s (%s) is no longer for sale, please remove it from your cart", snap.ProductName, snap.VariantName))
+		}
 		items[i].UnitPrice = snap.Price
 		items[i].ProductName = snap.ProductName
 		items[i].VariantName = snap.VariantName
