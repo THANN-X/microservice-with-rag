@@ -44,6 +44,10 @@
   --color-surface-container-lowest: #ffffff;
   --color-surface-container-high: #bdebeb;
   --color-surface-container-highest: #b5e6e6;
+  /* ชื่อสั้นที่หน้า admin ใช้ — ค่าเดียวกับ surface-container-* */
+  --color-surface-low: var(--color-surface-container-low);
+  --color-surface-lowest: var(--color-surface-container-lowest);
+  --color-surface-highest: var(--color-surface-container-highest);
   --color-surface-tint: #00675f;
 
   /* ── On surface ── */
