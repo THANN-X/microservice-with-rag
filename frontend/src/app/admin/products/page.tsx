@@ -27,6 +27,7 @@ export default function AdminProductsPage() {
 
   const [addOpen, setAddOpen] = useState(false);
   // editTarget เก็บทั้งสินค้าและแท็บที่จะเปิด — ปุ่มรูปภาพในตารางจึงกระโดดเข้าแท็บรูปได้เลย
+  // product คือตัว ณ ตอนที่กดเปิด — ตารางโหลดใหม่แล้วตัวนี้ไม่เปลี่ยน ค่าที่พิมพ์ค้างในฟอร์มจึงไม่ถูกล้าง
   const [editTarget, setEditTarget] = useState<{ product: Product; tab: EditorTab } | null>(null);
   // สินค้าที่กำลังบันทึกอยู่ (ปิด modal ไปแล้วก็ยังนับ) → ล็อกปุ่มแก้ไขในตารางไว้ก่อน
   // WHY: เปิดซ้ำตอนนี้จะได้ฟอร์มค่าเก่า แก้แค่รายละเอียดแล้วบันทึก = ชื่อเก่าถูกส่งไปทับชื่อที่เพิ่งบันทึก
@@ -189,6 +190,7 @@ export default function AdminProductsPage() {
           setEditTarget((current) => (current === editTarget ? null : current));
           flashSuccess(m);
         }}
+        onDataChanged={list.refetch}
         onSavingChange={(saving) => {
           const id = editTarget?.product.id;
           if (id === undefined) return;

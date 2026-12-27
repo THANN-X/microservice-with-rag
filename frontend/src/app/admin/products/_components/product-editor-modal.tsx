@@ -5,7 +5,7 @@
 //       กับการแปลงผลลัพธ์ของ save() เป็นข้อความบอกผู้ใช้
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ModalShell } from "@/components/admin/modal-shell";
 import { ConfirmDialog } from "@/components/admin/confirm-dialog";
 import { FormMessage } from "@/components/admin/form-message";
@@ -24,6 +24,7 @@ export function ProductEditorModal({
   attributes,
   onClose,
   onSaved,
+  onDataChanged,
   onSavingChange,
 }: {
   open: boolean;
@@ -34,6 +35,8 @@ export function ProductEditorModal({
   onClose: () => void;
   /** เรียกเมื่อบันทึกสำเร็จ — page จะ refetch, ปิด modal แล้วโชว์ banner ข้อความนี้ */
   onSaved: (message: string) => void;
+  /** DB เปลี่ยนแล้วแต่ modal ยังต้องเปิดต่อ (บันทึกได้บางส่วน / เพิ่ม variant ทั้งที่ยังมีค่าค้าง) — page จะ refetch อย่างเดียว */
+  onDataChanged: () => void;
   /** เริ่ม/จบการบันทึกหรือเพิ่ม variant — ถูกเรียกตอนจบแม้ modal จะปิดไปก่อนแล้ว */
   onSavingChange: (saving: boolean) => void;
 }) {
@@ -52,6 +55,31 @@ export function ProductEditorModal({
   useEffect(() => setMsg(null), [product]);
 
   const { totalChanges } = draft;
+
+  // ค่า ณ ตอนนี้ สำหรับโค้ดที่ทำงานต่อหลัง API ตอบ — ตัวแปรปกติจะเป็นค่าตอนที่กดปุ่ม
+  // ไม่รู้ว่าระหว่างรอผู้ใช้ปิด modal หรือพิมพ์อะไรเพิ่มไปแล้ว
+  const mountedRef = useRef(false);
+  const totalChangesRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    totalChangesRef.current = totalChanges;
+  }, [totalChanges]);
+
+  const handleVariantAdded = (text: string) => {
+    if (mountedRef.current && totalChangesRef.current > 0) {
+      // ยังมีค่าที่ไม่ได้บันทึก — ปิดตอนนี้ค่าพวกนั้นหาย
+      setMsg({ ok: true, text: `${text} — จะเห็นในรายการนี้เมื่อเปิดสินค้าใหม่อีกครั้ง` });
+      onDataChanged();
+      return;
+    }
+    onSaved(text);
+  };
+
   const requestClose = useCallback(() => {
     if (totalChanges > 0) {
       setShowCloseConfirm(true);
@@ -78,6 +106,8 @@ export function ProductEditorModal({
         break;
       case "error":
         setMsg({ ok: false, text: result.text });
+        // DB เปลี่ยนไปแล้วบางส่วน — ไม่โหลดตารางใหม่ ปิดแล้วเปิดสินค้านี้อีกครั้งจะเห็นค่าเก่า
+        if (result.savedCount > 0) onDataChanged();
         break;
     }
   };
@@ -176,7 +206,7 @@ export function ProductEditorModal({
             variantDiff={draft.variantDiff}
             onDraftChange={draft.setDraft}
             attributes={attributes}
-            onVariantAdded={onSaved}
+            onVariantAdded={handleVariantAdded}
             onVariantAddError={(text) => setMsg({ ok: false, text })}
             onSavingChange={onSavingChange}
           />

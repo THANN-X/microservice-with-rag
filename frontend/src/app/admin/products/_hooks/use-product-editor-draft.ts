@@ -77,7 +77,8 @@ export type SaveResult =
   | { status: "blocked"; tab: EditorTab; text: string }
   | { status: "noop" }
   | { status: "ok"; count: number }
-  | { status: "error"; text: string };
+  /** savedCount > 0 = พังแค่บางส่วน ที่เหลือลง DB ไปแล้ว */
+  | { status: "error"; text: string; savedCount: number };
 
 const sameUrls = (a: string[], b: string[]) =>
   a.length === b.length && a.every((u, i) => u === b[i]);
@@ -325,6 +326,7 @@ export function useProductEditorDraft(product: Product | null) {
       | undefined;
     return {
       status: "error",
+      savedCount: succeeded.length,
       text:
         succeeded.length > 0
           ? `บันทึกสำเร็จ ${succeeded.length} รายการ แต่ไม่สำเร็จ: ${failed

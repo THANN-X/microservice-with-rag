@@ -29,7 +29,7 @@ export function AddVariantForm({
 }: {
   productId: number;
   attributes: Attribute[];
-  /** เพิ่มสำเร็จ — ฝั่ง page จะ refetch, ปิด modal แล้วโชว์ banner */
+  /** เพิ่มสำเร็จ — modal จะ refetch แล้วปิดตัวเอง เว้นแต่ยังมีค่าอื่นที่ไม่ได้บันทึก */
   onAdded: (message: string) => void;
   onError: (message: string) => void;
   /** เริ่ม/จบการเพิ่ม — page ใช้ล็อกปุ่มแก้ไขของสินค้านี้ในตาราง */
