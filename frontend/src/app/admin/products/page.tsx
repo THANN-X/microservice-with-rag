@@ -32,6 +32,8 @@ export default function AdminProductsPage() {
   // สินค้าที่กำลังบันทึกอยู่ (ปิด modal ไปแล้วก็ยังนับ) → ล็อกปุ่มแก้ไขในตารางไว้ก่อน
   // WHY: เปิดซ้ำตอนนี้จะได้ฟอร์มค่าเก่า แก้แค่รายละเอียดแล้วบันทึก = ชื่อเก่าถูกส่งไปทับชื่อที่เพิ่งบันทึก
   const [savingIds, setSavingIds] = useState<number[]>([]);
+  // บันทึกพังหลังปิด modal ไปแล้ว — แยกจาก deleteError เพราะบันทึกสินค้าอื่นสำเร็จต้องไม่ล้างข้อความนี้ทิ้ง
+  const [lateErrors, setLateErrors] = useState<{ id: number; name: string; text: string }[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<Product | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -52,6 +54,9 @@ export default function AdminProductsPage() {
       if (successTimerRef.current) clearTimeout(successTimerRef.current);
     };
   }, []);
+
+  const dismissLateError = (id: number) =>
+    setLateErrors((prev) => prev.filter((e) => e.id !== id));
 
   const handleDelete = async (p: Product) => {
     setDeleting(true);
@@ -143,13 +148,36 @@ export default function AdminProductsPage() {
         </div>
       )}
 
+      {/* Late save error banners */}
+      {lateErrors.map((e) => (
+        <div
+          key={e.id}
+          className="mb-4 flex items-center gap-3 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600"
+        >
+          <AlertCircle size={16} className="shrink-0" />
+          <span className="font-semibold">&quot;{e.name}&quot; มีรายการที่บันทึกไม่สำเร็จ</span>
+          <span className="text-xs">{e.text}</span>
+          <button
+            onClick={() => dismissLateError(e.id)}
+            aria-label="ปิด"
+            className="ml-auto rounded-lg p-1 hover:bg-red-100"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      ))}
+
       <div className="overflow-hidden rounded-2xl bg-white shadow-ambient">
         <ProductTable
           products={list.products}
           loading={list.loading}
           hasActiveFilter={list.hasActiveFilter}
           onClearFilters={list.clearFilters}
-          onEdit={(product, tab) => setEditTarget({ product, tab })}
+          onEdit={(product, tab) => {
+            // กลับมาเปิดสินค้านี้แล้ว = เห็นค่าจริงในฟอร์มแล้ว ไม่ต้องเตือนค้างไว้
+            dismissLateError(product.id);
+            setEditTarget({ product, tab });
+          }}
           onDelete={setConfirmDelete}
           savingIds={savingIds}
         />
@@ -191,6 +219,11 @@ export default function AdminProductsPage() {
           flashSuccess(m);
         }}
         onDataChanged={list.refetch}
+        onLateError={(text) => {
+          if (!editTarget) return;
+          const { id, name } = editTarget.product;
+          setLateErrors((prev) => [...prev.filter((e) => e.id !== id), { id, name, text }]);
+        }}
         onSavingChange={(saving) => {
           const id = editTarget?.product.id;
           if (id === undefined) return;

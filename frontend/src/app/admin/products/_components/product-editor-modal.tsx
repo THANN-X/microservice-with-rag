@@ -25,6 +25,7 @@ export function ProductEditorModal({
   onClose,
   onSaved,
   onDataChanged,
+  onLateError,
   onSavingChange,
 }: {
   open: boolean;
@@ -37,6 +38,8 @@ export function ProductEditorModal({
   onSaved: (message: string) => void;
   /** DB เปลี่ยนแล้วแต่ modal ยังต้องเปิดต่อ (บันทึกได้บางส่วน / เพิ่ม variant ทั้งที่ยังมีค่าค้าง) — page จะ refetch อย่างเดียว */
   onDataChanged: () => void;
+  /** บันทึกพังหลัง modal ปิดไปแล้ว — ในนี้ไม่มีที่ให้แสดงข้อความ page ต้องแสดงแทน */
+  onLateError: (message: string) => void;
   /** เริ่ม/จบการบันทึกหรือเพิ่ม variant — ถูกเรียกตอนจบแม้ modal จะปิดไปก่อนแล้ว */
   onSavingChange: (saving: boolean) => void;
 }) {
@@ -69,6 +72,11 @@ export function ProductEditorModal({
   useEffect(() => {
     totalChangesRef.current = totalChanges;
   }, [totalChanges]);
+
+  const showError = (text: string) => {
+    if (mountedRef.current) setMsg({ ok: false, text });
+    else onLateError(text);
+  };
 
   const handleVariantAdded = (text: string) => {
     if (mountedRef.current && totalChangesRef.current > 0) {
@@ -105,7 +113,7 @@ export function ProductEditorModal({
         onSaved(`บันทึกการเปลี่ยนแปลง ${result.count} รายการเรียบร้อย`);
         break;
       case "error":
-        setMsg({ ok: false, text: result.text });
+        showError(result.text);
         // DB เปลี่ยนไปแล้วบางส่วน — ไม่โหลดตารางใหม่ ปิดแล้วเปิดสินค้านี้อีกครั้งจะเห็นค่าเก่า
         if (result.savedCount > 0) onDataChanged();
         break;
@@ -207,7 +215,7 @@ export function ProductEditorModal({
             onDraftChange={draft.setDraft}
             attributes={attributes}
             onVariantAdded={handleVariantAdded}
-            onVariantAddError={(text) => setMsg({ ok: false, text })}
+            onVariantAddError={showError}
             onSavingChange={onSavingChange}
           />
         )}
