@@ -22,7 +22,9 @@ import type {
   CatalogListResponse,
 } from "./types";
 
-const BFF = process.env.BFF_URL ?? "http://localhost:8080";
+// WHY || ไม่ใช่ ??: ค่าว่าง ("") ต้องนับว่าไม่ได้ตั้งด้วย (Docker ให้ค่าว่างเมื่อลืมประกาศ ARG)
+// ถ้าปล่อยผ่าน fetch จะได้ที่อยู่ที่ไม่มีชื่อเครื่อง หน้าร้านค้างโดยไม่มี error
+const BFF = process.env.BFF_URL || "http://localhost:8080";
 
 /* ─── Catalog read model → shop shapes ───
  * catalog_service (MongoDB) ส่ง field คนละชื่อกับ product_service:
