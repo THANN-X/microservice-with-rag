@@ -224,6 +224,33 @@ func (r *orderRepository) FindExpiredPaymentOrders(ctx context.Context, timeout 
 	return orders, nil
 }
 
+// FindUnpaidConfirmedOrders ค้นหา orders ที่ค้าง CONFIRMED นานเกิน timeout
+// WHY นับจาก updated_at ไม่ใช่ created_at?
+//   - updated_at = ตอนที่จอง stock สำเร็จ = ตอนที่ลูกค้าเริ่มจ่ายได้จริง
+//     (ระหว่างเป็น CONFIRMED ไม่มีใครแตะแถว orders อีก กดจ่ายไม่ผ่านก็เขียนแค่ตาราง payments)
+//   - ถ้านับจาก created_at: product_service ล่ม 40 นาทีแล้วเพิ่งจองให้ได้ → order จะถูกยกเลิกทันที
+//     ทั้งที่ลูกค้ายังไม่มีโอกาสจ่ายเลย
+func (r *orderRepository) FindUnpaidConfirmedOrders(ctx context.Context, timeout time.Duration, limit int) ([]*domain.Order, error) {
+	var entities []entity.OrderEntity
+	cutoff := time.Now().Add(-timeout)
+
+	err := r.GetDB(ctx).
+		Where("status = ? AND updated_at < ?", string(domain.OrderStatusConfirmed), cutoff).
+		Order("updated_at asc").
+		Limit(limit).
+		Find(&entities).Error
+	if err != nil {
+		return nil, err
+	}
+
+	orders := make([]*domain.Order, len(entities))
+	for i, e := range entities {
+		orders[i] = e.ToOrderDomain()
+	}
+
+	return orders, nil
+}
+
 // FindStalePendingOrders ค้นหา orders ที่ค้าง PENDING นานเกิน timeout
 // WHY นับจาก created_at?
 //   - order อยู่ PENDING ตั้งแต่ถูกสร้าง และทุก transition ออกจาก PENDING เป็นทางเดียว

@@ -5,6 +5,11 @@
 //   - Stock ถูก reserve อยู่ → สินค้าหมดหน้าร้านโดยไม่จำเป็น
 //   - Timeout checker จะ cancel order → trigger OrderCancelledEvent → product_service release stock
 //
+// ดูแล 2 สถานะ (ทั้งคู่จอง stock ไว้แล้ว):
+//   - AWAITING_PAYMENT : ออก QR / client_secret ให้แล้วแต่เงินยังไม่เข้า
+//   - CONFIRMED        : ลูกค้าไม่เคยกดจ่าย หรือกดแล้วแต่ออก charge ไม่สำเร็จ
+//     ReservationTimeoutChecker ดูแค่ PENDING → ถ้าไม่ดูตรงนี้ stock จะถูกจองค้างตลอดไป
+//
 // WHY ต้องถาม gateway ก่อน cancel?
 //   - DB บอกแค่ว่า "ยังไม่ได้รับ webhook" ไม่ได้บอกว่า "ลูกค้ายังไม่จ่าย"
 //   - webhook อาจมาช้า/หาย/ถูก reject (STRIPE_WEBHOOK_SECRET ผิด, endpoint ล่ม)
@@ -36,6 +41,9 @@ import (
 	repo "order_service/internal/core/port/repo"
 	"time"
 )
+
+// unpaidConfirmedBatch จำนวน order CONFIRMED สูงสุดที่เก็บต่อรอบ ที่เหลือรอรอบถัดไป
+const unpaidConfirmedBatch = 100
 
 type PaymentTimeoutChecker struct {
 	cmdRepo     repo.OrderCommandRepository
@@ -76,15 +84,19 @@ func (c *PaymentTimeoutChecker) Start(ctx context.Context) {
 }
 
 func (c *PaymentTimeoutChecker) checkExpired(ctx context.Context) {
-	orders, err := c.cmdRepo.FindExpiredPaymentOrders(ctx, c.timeout)
+	// WHY ไม่ return เมื่อ query แรกพัง? — สอง query ไม่เกี่ยวกัน พังตัวเดียวไม่ควรทำให้อีกกลุ่มค้างไปด้วย
+	awaiting, err := c.cmdRepo.FindExpiredPaymentOrders(ctx, c.timeout)
 	if err != nil {
 		logs.Error("Failed to fetch expired payment orders: " + err.Error())
-		return
+	}
+	unpaid, err := c.cmdRepo.FindUnpaidConfirmedOrders(ctx, c.timeout, unpaidConfirmedBatch)
+	if err != nil {
+		logs.Error("Failed to fetch unpaid confirmed orders: " + err.Error())
 	}
 
-	for _, order := range orders {
-		if err := c.resolveExpiredOrder(ctx, order.ID); err != nil {
-			// order ยังอยู่ AWAITING_PAYMENT → FindExpiredPaymentOrders จะหยิบมาอีกในรอบหน้า
+	for _, order := range append(awaiting, unpaid...) {
+		if err := c.resolveExpiredOrder(ctx, order.ID, order.Status); err != nil {
+			// order ยังอยู่สถานะเดิม → query ข้างบนจะหยิบมาอีกในรอบหน้า
 			logs.Error(fmt.Sprintf("Expired order %s left as is, will retry next tick: %v", order.ID, err))
 		}
 	}
@@ -95,16 +107,33 @@ func (c *PaymentTimeoutChecker) checkExpired(ctx context.Context) {
 // WHY เรียก gateway นอก TX?
 //   - Stripe HTTP call ใช้เวลาหลักวินาที ถ้าอยู่ใน TX จะถือ connection/lock ไว้ตลอด
 //   - ใน TX เราโหลด order ใหม่พร้อม lock อยู่แล้ว จึงไม่พลาดถ้า webhook มาแทรก
-func (c *PaymentTimeoutChecker) resolveExpiredOrder(ctx context.Context, orderID string) error {
+//
+// found คือสถานะตอนที่ query เจอ (AWAITING_PAYMENT หรือ CONFIRMED)
+func (c *PaymentTimeoutChecker) resolveExpiredOrder(ctx context.Context, orderID string, found domain.OrderStatus) error {
 	payment, err := c.paymentRepo.FindByOrderID(ctx, orderID)
 	if err != nil && !errors.Is(err, domain.ErrPaymentNotFound) {
 		return fmt.Errorf("load payment: %w", err)
 	}
 	// ไม่มี charge ที่ gateway (Charge() ล้มก่อนได้ ID) → ไม่มีเงินให้เช็ค cancel ได้เลย
 	if payment == nil || payment.GatewayChargeID == "" {
-		return c.cancelExpiredOrder(ctx, orderID, "")
+		return c.cancelExpiredOrder(ctx, orderID, "", found)
 	}
 	chargeID := payment.GatewayChargeID
+
+	// WHY order ที่เจอตอน CONFIRMED ต้องเช็คสถานะซ้ำก่อนแตะ charge?
+	//   - charge ID กับ AWAITING_PAYMENT ถูกเขียนใน TX เดียวกัน → CONFIRMED ปกติไม่มี charge
+	//     ถ้ามี = ลูกค้าเพิ่งกดจ่ายหลัง query ของเรา → QR ที่เพิ่งได้ไปจะถูกปิดทิ้งทั้งที่ยังไม่หมดเวลา
+	//   - อ่าน payment ก่อน order เสมอ: ถ้าเห็น charge ใหม่แล้ว อ่าน order ทีหลังต้องเห็น AWAITING_PAYMENT ด้วย
+	//   - ถ้ายังเป็น CONFIRMED อยู่จริง (ข้อมูลเก่า/แก้ DB ด้วยมือ) → ถาม gateway ต่อเหมือน AWAITING_PAYMENT
+	if found == domain.OrderStatusConfirmed {
+		order, err := c.cmdRepo.GetOrderByID(ctx, orderID)
+		if err != nil {
+			return fmt.Errorf("reload order: %w", err)
+		}
+		if order.Status != found {
+			return nil
+		}
+	}
 
 	status, err := c.gateway.GetChargeStatus(ctx, chargeID)
 	if err != nil {
@@ -130,10 +159,10 @@ func (c *PaymentTimeoutChecker) resolveExpiredOrder(ctx context.Context, orderID
 		if err := c.gateway.CancelCharge(ctx, chargeID); err != nil {
 			return fmt.Errorf("cancel charge %s at gateway: %w", chargeID, err)
 		}
-		return c.cancelExpiredOrder(ctx, orderID, chargeID)
+		return c.cancelExpiredOrder(ctx, orderID, chargeID, found)
 
 	case gateway.ChargeStatusCanceled:
-		return c.cancelExpiredOrder(ctx, orderID, chargeID)
+		return c.cancelExpiredOrder(ctx, orderID, chargeID, found)
 
 	default:
 		return fmt.Errorf("unknown charge status %q for charge %s", status, chargeID)
@@ -166,7 +195,7 @@ func (c *PaymentTimeoutChecker) reconcilePaidOrder(ctx context.Context, orderID,
 		payment.MarkSuccess(chargeID)
 
 		switch order.Status {
-		case domain.OrderStatusAwaitingPayment:
+		case domain.OrderStatusAwaitingPayment, domain.OrderStatusConfirmed:
 			if err := order.MarkPaid(); err != nil {
 				return err
 			}
@@ -199,14 +228,19 @@ func (c *PaymentTimeoutChecker) reconcilePaidOrder(ctx context.Context, orderID,
 }
 
 // cancelExpiredOrder ยกเลิก order และคืน stock — chargeID คือตัวที่ปิดที่ gateway ไปแล้ว ("" = ไม่เคยมี)
-func (c *PaymentTimeoutChecker) cancelExpiredOrder(ctx context.Context, orderID, chargeID string) error {
+//
+// WHY ยกเลิกเฉพาะเมื่อสถานะยังเป็น found?
+//   - เจอตอน CONFIRMED แล้วกลายเป็น AWAITING_PAYMENT = ลูกค้าเพิ่งเริ่มจ่าย → ได้เวลารอจ่ายเต็มรอบใหม่
+//   - ถ้าเรายกเลิกก่อน ลูกค้าที่กำลังรอ gateway จะกลับมาเจอ CANCELLED (ProcessPayment ข้อ 4)
+//     → ไม่ได้ QR และ charge ที่เพิ่งออกถูกปิด หรือถูกจดคืนเงินถ้าตัดไปแล้ว
+func (c *PaymentTimeoutChecker) cancelExpiredOrder(ctx context.Context, orderID, chargeID string, found domain.OrderStatus) error {
 	return c.cmdRepo.RunInTx(ctx, func(txCtx context.Context) error {
 		// โหลดใหม่ใน TX + lock แถว — ระหว่างที่คุยกับ gateway order อาจถูกจ่ายหรือยกเลิกไปแล้ว
 		order, err := c.cmdRepo.GetOrderByIDForUpdate(txCtx, orderID)
 		if err != nil {
 			return err
 		}
-		if order.Status != domain.OrderStatusAwaitingPayment {
+		if order.Status != found {
 			return nil
 		}
 
@@ -222,7 +256,19 @@ func (c *PaymentTimeoutChecker) cancelExpiredOrder(ctx context.Context, orderID,
 			return nil
 		}
 
-		if err := order.MarkPaymentFailed("payment timeout"); err != nil {
+		if found == domain.OrderStatusConfirmed {
+			err = order.ExpireUnpaid()
+			if payment != nil && chargeID == "" && payment.Status == domain.PaymentStatusPending {
+				// PENDING ที่ไม่มี charge ID = เริ่มจ่ายแล้วแต่ไม่เคยได้จดผล (service ดับระหว่างรอ gateway)
+				// WHY ยกเลิกได้? — Stripe: QR/client_secret ส่งให้ลูกค้าหลังจด charge ID เท่านั้น
+				//   → PaymentIntent ที่ตกค้างไม่มีใครมีทางจ่ายได้
+				// WHY ยัง log? — gateway ที่ตัดเงินทันทีไม่มีหลักประกันนี้ และ DB ไม่มี charge ID ให้ถามกลับ
+				logs.Warn(fmt.Sprintf("Order %s expired with a payment attempt that never recorded its charge (payment %s, gateway %s); look for this order ID at the gateway if the customer reports a charge", orderID, payment.ID, payment.Gateway))
+			}
+		} else {
+			err = order.MarkPaymentFailed("payment timeout")
+		}
+		if err != nil {
 			return err
 		}
 		if err := c.cmdRepo.UpdateOrderStatus(txCtx, orderID, order.Status); err != nil {
@@ -241,7 +287,7 @@ func (c *PaymentTimeoutChecker) cancelExpiredOrder(ctx context.Context, orderID,
 			return err
 		}
 
-		logs.Info(fmt.Sprintf("Cancelled expired order %s due to payment timeout", orderID))
+		logs.Info(fmt.Sprintf("Cancelled expired order %s (was %s) due to payment timeout", orderID, found))
 		return nil
 	})
 }

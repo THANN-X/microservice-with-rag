@@ -61,6 +61,10 @@ type OrderCommandRepository interface {
 	// FindExpiredPaymentOrders ค้นหา orders ที่อยู่ใน AWAITING_PAYMENT นานเกินกำหนด
 	FindExpiredPaymentOrders(ctx context.Context, timeout time.Duration) ([]*domain.Order, error)
 
+	// FindUnpaidConfirmedOrders ค้นหา orders ที่จอง stock แล้ว (CONFIRMED) แต่ลูกค้าไม่ได้เริ่มจ่ายนานเกิน timeout
+	// คืนไม่เกิน limit รายการ เรียงจากค้างนานสุดก่อน
+	FindUnpaidConfirmedOrders(ctx context.Context, timeout time.Duration, limit int) ([]*domain.Order, error)
+
 	// FindStalePendingOrders ค้นหา orders ที่ค้าง PENDING (ยังไม่ได้ผลจอง stock) นานเกิน timeout
 	// คืนไม่เกิน limit รายการ เรียงจากเก่าสุดก่อน
 	FindStalePendingOrders(ctx context.Context, timeout time.Duration, limit int) ([]*domain.Order, error)
