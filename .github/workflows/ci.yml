@@ -68,6 +68,7 @@ jobs:
           --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
           --health-interval 2s --health-timeout 10s --health-retries 30
     env:
+      DATABASE_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=postgres sslmode=disable
       ORDER_SERVICE_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=order_db sslmode=disable
       PRODUCT_SERVICE_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=product_db sslmode=disable
       CATALOG_SERVICE_TEST_MONGO_URI: mongodb://127.0.0.1:27017
