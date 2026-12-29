@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"logs"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 	"gorm.io/gorm"
@@ -20,6 +22,8 @@ type Config struct {
 	DBPassword     string
 	DBName         string
 	GoogleClientID string
+	// CookieSecure: true = browser ส่ง refresh_token cookie เฉพาะบน HTTPS
+	CookieSecure bool
 }
 
 // What: อ่าน environment variables แล้ว map ลง Config struct
@@ -45,10 +49,25 @@ func LoadConfig() *Config {
 		DBUser:         getEnv("DB_USER_AUTH", "myuser"),
 		DBPassword:     os.Getenv("DB_PASSWORD_AUTH"),
 		DBName:         getEnv("DB_NAME_AUTH", "auth_db"),
-		GoogleClientID: getEnv("GOOGLE_CLIENT_ID", ""),
+		GoogleClientID: strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
+		CookieSecure:   true,
 	}
 	if config.DBPassword == "" {
 		panic("DB_PASSWORD_AUTH is required")
+	}
+	// Why: ถ้าว่าง idtoken.Validate จะข้ามการเช็ค aud → token ที่ Google ออกให้ "แอปอื่น" ใช้ login เข้าร้านเราได้
+	//      เจ้าของแอปอื่นจึงสวมรอยเป็นลูกค้าของเราที่เคย login แอปนั้นได้ → ไม่ start ดีกว่าเปิดช่องไว้เงียบๆ
+	if config.GoogleClientID == "" {
+		panic("GOOGLE_CLIENT_ID is required")
+	}
+	// Why: ไม่ตั้ง = true (ฝั่งปลอดภัย) ต้องตั้ง false เองเฉพาะตอน dev บน http
+	//      ลืมตั้งบน server จริงแล้ว cookie ยังปลอดภัย ส่วนพิมพ์ผิดให้หยุดเลย ไม่เดาให้
+	if v := strings.TrimSpace(os.Getenv("COOKIE_SECURE")); v != "" {
+		secure, err := strconv.ParseBool(v)
+		if err != nil {
+			panic("COOKIE_SECURE must be true or false")
+		}
+		config.CookieSecure = secure
 	}
 
 	return config

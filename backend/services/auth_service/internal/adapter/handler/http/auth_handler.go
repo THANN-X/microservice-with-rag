@@ -19,23 +19,25 @@ type authHandler struct {
 	adminSvc  service.AdminService
 	authSvc   service.AuthService
 	validator *validator.Validate
+	// cookieSecure มาจาก COOKIE_SECURE: true บน HTTPS, false ตอน dev บน http
+	cookieSecure bool
 }
 
 // What: constructor — inject ทั้ง 3 services
-func NewAuthHandler(userSvc service.UserService, adminSvc service.AdminService, authSvc service.AuthService) *authHandler {
-	return &authHandler{userSvc: userSvc, adminSvc: adminSvc, authSvc: authSvc, validator: validator.New()}
+func NewAuthHandler(userSvc service.UserService, adminSvc service.AdminService, authSvc service.AuthService, cookieSecure bool) *authHandler {
+	return &authHandler{userSvc: userSvc, adminSvc: adminSvc, authSvc: authSvc, validator: validator.New(), cookieSecure: cookieSecure}
 }
 
 // setRefreshTokenCookie ตั้งค่า refresh_token เป็น HttpOnly cookie
 // Why: refresh_token อยู่ใน HttpOnly cookie เพื่อป้องกัน XSS
 //
 //	Browser จะส่ง cookie อัตโนมัติ Next.js rewrite proxy จะ forward ให้ BFF → auth-service
-func setRefreshTokenCookie(c *fiber.Ctx, token string) {
+func (h *authHandler) setRefreshTokenCookie(c *fiber.Ctx, token string) {
 	c.Cookie(&fiber.Cookie{
 		Name:     "refresh_token",
 		Value:    token,
 		HTTPOnly: true,
-		Secure:   false, // ตั้งเป็น true เมื่อ deploy บน HTTPS
+		Secure:   h.cookieSecure,
 		SameSite: "Lax",
 		MaxAge:   60 * 60 * 24 * 7, // 7 วัน
 		Path:     "/",
@@ -43,12 +45,12 @@ func setRefreshTokenCookie(c *fiber.Ctx, token string) {
 }
 
 // clearRefreshTokenCookie ลบ refresh_token cookie ออก (ใช้ตอน logout)
-func clearRefreshTokenCookie(c *fiber.Ctx) {
+func (h *authHandler) clearRefreshTokenCookie(c *fiber.Ctx) {
 	c.Cookie(&fiber.Cookie{
 		Name:     "refresh_token",
 		Value:    "",
 		HTTPOnly: true,
-		Secure:   false,
+		Secure:   h.cookieSecure,
 		SameSite: "Lax",
 		MaxAge:   -1,
 		Path:     "/",
@@ -79,7 +81,7 @@ func (h *authHandler) LoginUser(c *fiber.Ctx) error {
 
 	// What: ตั้ง refresh_token เป็น HttpOnly cookie (Approach B)
 	// Why:  JS อ่านไม่ได้ → ป้องกัน XSS; browser ส่ง cookie อัตโนมัติเมื่อ refresh
-	setRefreshTokenCookie(c, tokens.RefreshToken)
+	h.setRefreshTokenCookie(c, tokens.RefreshToken)
 	return c.JSON(fiber.Map{"access_token": tokens.AccessToken})
 }
 
@@ -102,7 +104,7 @@ func (h *authHandler) LoginAdmin(c *fiber.Ctx) error {
 		return httpcore.HandleError(c, err)
 	}
 
-	setRefreshTokenCookie(c, tokens.RefreshToken)
+	h.setRefreshTokenCookie(c, tokens.RefreshToken)
 	return c.JSON(fiber.Map{"access_token": tokens.AccessToken})
 }
 
@@ -136,7 +138,7 @@ func (h *authHandler) Logout(c *fiber.Ctx) error {
 	}
 
 	// What: ลบ cookie หลัง logout สำเร็จ
-	clearRefreshTokenCookie(c)
+	h.clearRefreshTokenCookie(c)
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "logged out successfully",
@@ -167,7 +169,7 @@ func (h *authHandler) RefreshToken(c *fiber.Ctx) error {
 	}
 
 	// What: rotate refresh_token cookie ด้วย token ใหม่ (refresh token rotation)
-	setRefreshTokenCookie(c, tokens.RefreshToken)
+	h.setRefreshTokenCookie(c, tokens.RefreshToken)
 	return c.JSON(fiber.Map{"access_token": tokens.AccessToken})
 }
 
@@ -194,7 +196,7 @@ func (h *authHandler) GoogleLogin(c *fiber.Ctx) error {
 		return httpcore.HandleError(c, err)
 	}
 
-	setRefreshTokenCookie(c, tokens.RefreshToken)
+	h.setRefreshTokenCookie(c, tokens.RefreshToken)
 	return c.JSON(fiber.Map{"access_token": tokens.AccessToken})
 }
 

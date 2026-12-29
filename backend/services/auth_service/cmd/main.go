@@ -81,7 +81,7 @@ func main() {
 	// What: สร้าง Handler instances — ชั้น HTTP Adapter รับ/ส่ง request
 	userHandler := http.NewUserHandler(userService)
 	adminHandler := http.NewAdminHandler(adminService)
-	authHandler := http.NewAuthHandler(userService, adminService, authservice)
+	authHandler := http.NewAuthHandler(userService, adminService, authservice, cfg.CookieSecure)
 
 	// What: สร้าง JWT middleware สำหรับตรวจสอบ access token ใน header
 	// Why:  BFF ทำ JWT validation แล้ว — service แค่อ่าน X-User-ID/X-Role จาก headers

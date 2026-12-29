@@ -49,7 +49,7 @@ func (f *fakeAdminService) RegisterAdmin(ctx context.Context, _ *dto.CreateAdmin
 func TestHandlers_PassRequestContextToService(t *testing.T) {
 	authSvc := &fakeAuthService{}
 	adminSvc := &fakeAdminService{}
-	authH := NewAuthHandler(nil, adminSvc, authSvc)
+	authH := NewAuthHandler(nil, adminSvc, authSvc, true)
 	adminH := NewAdminHandler(adminSvc)
 
 	tests := []struct {
