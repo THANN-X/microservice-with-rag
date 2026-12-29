@@ -19,6 +19,19 @@ from app.core.port.vector_store_port import VectorStorePort
 logger = logging.getLogger(__name__)
 
 
+class CollectionDimensionError(RuntimeError):
+    """ขนาดเวกเตอร์ของ collection ที่มีอยู่ไม่ตรงกับ EMBEDDING_DIM"""
+
+    def __init__(self, collection: str, current: int, expected: int):
+        super().__init__(
+            f"Qdrant collection '{collection}' holds {current}-dimension vectors "
+            f"but EMBEDDING_DIM={expected}. Nothing was deleted. "
+            f"Either set EMBEDDING_DIM={current} (with the EMBEDDING_MODEL that built it), "
+            "or, to switch models, set QDRANT_COLLECTION to a new name and re-index the products "
+            "into it: Kafka will not send old product events again."
+        )
+
+
 class QdrantVectorStore(VectorStorePort):
     def __init__(self, client: AsyncQdrantClient):
         self._client = client
@@ -29,31 +42,25 @@ class QdrantVectorStore(VectorStorePort):
         names = [c.name for c in collections.collections]
 
         if self._collection in names:
-            try:
-                info = await self._client.get_collection(self._collection)
-                if hasattr(info.config.params.vectors, "size"):
-                    current_dim = info.config.params.vectors.size
-                    if current_dim != settings.EMBEDDING_DIM:
-                        logger.warning(
-                            "Dimension mismatch for collection %s: expected %d, got %d. Deleting collection...",
-                            self._collection,
-                            settings.EMBEDDING_DIM,
-                            current_dim,
-                        )
-                        await self._client.delete_collection(self._collection)
-                        names.remove(self._collection)
-            except Exception as e:
-                logger.error("Error checking collection dimension: %s", e)
+            # WHY โยน error แทนการลบแล้วสร้างใหม่? Kafka commit offset ไปแล้ว ไม่ส่ง event เก่ามาเติมให้
+            #     ตั้งค่าผิดครั้งเดียวสินค้าทั้งร้านจะหายจากแชท
+            # WHY ไม่ครอบ try? อ่านขนาดไม่ได้ก็ไม่รู้ว่าใช้ได้ไหม ให้ start ไม่ขึ้นแล้ว restart ลองใหม่ดีกว่า
+            info = await self._client.get_collection(self._collection)
+            current_dim = getattr(info.config.params.vectors, "size", None)
+            if current_dim is not None and current_dim != settings.EMBEDDING_DIM:
+                raise CollectionDimensionError(
+                    self._collection, current_dim, settings.EMBEDDING_DIM
+                )
+            return
 
-        if self._collection not in names:
-            await self._client.create_collection(
-                collection_name=self._collection,
-                vectors_config=VectorParams(
-                    size=settings.EMBEDDING_DIM,
-                    distance=Distance.COSINE,
-                ),
-            )
-            logger.info("Created Qdrant collection: %s", self._collection)
+        await self._client.create_collection(
+            collection_name=self._collection,
+            vectors_config=VectorParams(
+                size=settings.EMBEDDING_DIM,
+                distance=Distance.COSINE,
+            ),
+        )
+        logger.info("Created Qdrant collection: %s", self._collection)
 
     async def upsert_product(self, product: ProductDocument, embedding: list[float]) -> None:
         payload = {

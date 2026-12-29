@@ -25,7 +25,10 @@ class VectorStorePort(ABC):
 
     @abstractmethod
     async def ensure_collection(self) -> None:
-        """Create the collection if it doesn't exist."""
+        """Create the collection if it doesn't exist.
+
+        Must raise, and leave the data alone, when the existing one does not fit the settings.
+        """
         ...
 
     @abstractmethod
