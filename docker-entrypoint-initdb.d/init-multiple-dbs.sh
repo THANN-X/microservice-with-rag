@@ -3,6 +3,14 @@ set -e
 
 # ทำงานครั้งเดียวตอน volume ของ Postgres ยังว่าง (image postgres รันไฟล์ใน /docker-entrypoint-initdb.d ให้เอง)
 # volume ที่มีข้อมูลแล้วจะไม่รันไฟล์นี้อีก → แก้ไฟล์นี้ไม่มีผลกับฐานข้อมูลที่สร้างไปแล้ว
+#
+# WARNING: ถ้าไฟล์นี้ล้มกลางทาง Docker จะ restart container ให้ แล้ว image เห็นว่า volume ไม่ว่าง จึงไม่ทำต่อ
+#          healthcheck ของ db (docker-compose.yml) จะแดง ดูว่าขาดอะไรได้จาก docker compose logs db
+#          ซ่อมโดยไม่ต้องลบ volume: แก้ .env ให้ถูก แล้วรันไฟล์นี้ซ้ำเอง มันสร้างเฉพาะของที่ยังขาด
+#            docker compose up -d db
+#            docker compose exec db bash /docker-entrypoint-initdb.d/init-multiple-dbs.sh
+#          (prod ใส่ -f docker-compose.yml -f docker-compose.prod.yml ด้วย)
+# NOTE: รันซ้ำไม่เปลี่ยนรหัสผ่านของ user ที่มีอยู่แล้ว
 
 # รับชื่อ Database หลายๆ ตัวจาก Environment Variable (คั่นด้วย ,)
 if [ -n "$POSTGRES_MULTIPLE_DATABASES" ]; then
@@ -10,13 +18,17 @@ if [ -n "$POSTGRES_MULTIPLE_DATABASES" ]; then
 
     # วนลูปสร้าง Database ทีละตัว
     for db in $(echo $POSTGRES_MULTIPLE_DATABASES | tr ',' ' '); do
-        echo "  Creating user and database '$db'"
-        psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" <<-EOSQL
-            CREATE DATABASE $db;
-            GRANT ALL PRIVILEGES ON DATABASE $db TO $POSTGRES_USER;
+        echo "  Creating database '$db' if it does not exist"
+        # WHY \gexec? Postgres ไม่มี CREATE DATABASE IF NOT EXISTS → ให้ SELECT สร้างคำสั่งเฉพาะตอนที่ยังไม่มี แล้ว \gexec รันให้
+        # WHY %I? ใส่ quote ให้ชื่อ → ชื่อที่มีขีดอย่าง pay-db ไม่ทำให้คำสั่งพัง
+        psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" -v db="$db" <<-'EOSQL'
+            SELECT format('CREATE DATABASE %I', :'db')
+            WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'db')
+            \gexec
+            GRANT ALL PRIVILEGES ON DATABASE :"db" TO CURRENT_USER;
 EOSQL
     done
-    echo "Multiple databases created"
+    echo "Multiple databases ready"
 fi
 
 # สร้าง user ที่ service ใช้ต่อ DB (APP_DB_USER) แยกจาก superuser
