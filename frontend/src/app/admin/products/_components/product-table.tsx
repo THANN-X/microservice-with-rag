@@ -41,6 +41,7 @@ export function ProductTable({
   onClearFilters,
   onEdit,
   onDelete,
+  savingIds,
 }: {
   products: Product[];
   loading: boolean;
@@ -49,6 +50,8 @@ export function ProductTable({
   /** เปิด modal แก้ไข พร้อมระบุแท็บที่จะเข้าไปเลย */
   onEdit: (product: Product, tab: "general" | "images") => void;
   onDelete: (product: Product) => void;
+  /** สินค้าที่กำลังบันทึกอยู่ — เปิดแก้ไขซ้ำไม่ได้จนกว่าจะเสร็จ */
+  savingIds: number[];
 }) {
   return (
     <div className="overflow-x-auto">
@@ -154,15 +157,17 @@ export function ProductTable({
                   <div className="flex items-center justify-end gap-1">
                     <button
                       onClick={() => onEdit(p, "images")}
-                      className="rounded-lg p-2 text-secondary transition-colors hover:bg-surface-highest hover:text-primary"
-                      title="จัดการรูปภาพ"
+                      disabled={savingIds.includes(p.id)}
+                      className="rounded-lg p-2 text-secondary transition-colors hover:bg-surface-highest hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
+                      title={savingIds.includes(p.id) ? "กำลังบันทึก..." : "จัดการรูปภาพ"}
                     >
                       <Images size={15} />
                     </button>
                     <button
                       onClick={() => onEdit(p, "general")}
-                      className="rounded-lg p-2 text-secondary transition-colors hover:bg-surface-highest hover:text-primary"
-                      title="แก้ไขสินค้า"
+                      disabled={savingIds.includes(p.id)}
+                      className="rounded-lg p-2 text-secondary transition-colors hover:bg-surface-highest hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
+                      title={savingIds.includes(p.id) ? "กำลังบันทึก..." : "แก้ไขสินค้า"}
                     >
                       <Pencil size={15} />
                     </button>

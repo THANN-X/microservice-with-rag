@@ -17,6 +17,7 @@ export function EditorVariantsTab({
   attributes,
   onVariantAdded,
   onVariantAddError,
+  onSavingChange,
 }: {
   productId: number;
   variantDiff: VariantDiff[];
@@ -24,13 +25,14 @@ export function EditorVariantsTab({
   attributes: Attribute[];
   onVariantAdded: (message: string) => void;
   onVariantAddError: (message: string) => void;
+  onSavingChange: (saving: boolean) => void;
 }) {
   return (
     <div className="space-y-4">
       {variantDiff.map(({
         v, draft,
         price: priceChanged, stock: stockChanged, active: activeChanged,
-        needsReason, priceInvalid, stockInvalid,
+        needsReason, priceInvalid, stockInvalid, twin,
       }) => {
         if (!draft) return null;
         return (
@@ -131,6 +133,13 @@ export function EditorVariantsTab({
               </p>
             )}
 
+            {twin && (
+              <p className="mt-2 flex items-center gap-1.5 text-[11px] font-medium text-error">
+                <AlertCircle size={12} />
+                ตัวเลือกซ้ำกับ &quot;{twin.name}&quot; — ต้องปิดขายตัวนั้นก่อน
+              </p>
+            )}
+
             {needsReason && (
               <p className="mt-2 flex items-center gap-1.5 text-[11px] font-medium text-error">
                 <AlertCircle size={12} />
@@ -143,9 +152,11 @@ export function EditorVariantsTab({
 
       <AddVariantForm
         productId={productId}
+        variants={variantDiff.map((d) => d.v)}
         attributes={attributes}
         onAdded={onVariantAdded}
         onError={onVariantAddError}
+        onSavingChange={onSavingChange}
       />
     </div>
   );

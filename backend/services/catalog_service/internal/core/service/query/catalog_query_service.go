@@ -95,6 +95,10 @@ func (s *catalogQueryService) GetProductByID(ctx context.Context, productID uint
 
 // GetVariantInfo ดึงข้อมูลสั้น สำหรับแสดงใน cart (ชื่อสินค้า, ราคา, รูป)
 // HOW: ค้น product doc จาก MongoDB ด้วย variantID → find variant ใน embedded array
+//
+// WHY คืนของที่ปิดขายแล้วด้วย แทนที่จะตอบ 404?
+//   - BFF ใช้ชื่อ/ราคา/รูปจากตรงนี้แสดงของที่ค้างในตะกร้า ลูกค้าต้องเห็นว่าคืออะไรถึงจะลบออกถูกชิ้น
+//   - คนที่ห้ามซื้อคือ order_service โดยดูจาก IsSellable
 func (s *catalogQueryService) GetVariantInfo(ctx context.Context, variantID uint) (*dto.VariantInfoRes, error) {
 	product, variant, err := s.readRepo.FindByVariantID(ctx, variantID)
 	if err != nil {
@@ -120,6 +124,7 @@ func (s *catalogQueryService) GetVariantInfo(ctx context.Context, variantID uint
 		Price:       variant.Price,
 		ImageURL:    imageURL,
 		ImageURLs:   variant.ImageURLs,
+		IsSellable:  product.IsActive && variant.IsActive,
 	}, nil
 }
 

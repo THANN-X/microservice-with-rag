@@ -15,12 +15,14 @@ export function EditorImagesTab({
   productImagesChanged,
   variantDiff,
   onVariantImagesChange,
+  onPendingChange,
 }: {
   productImages: string[];
-  onProductImagesChange: (urls: string[]) => void;
+  onProductImagesChange: (update: (prev: string[]) => string[]) => void;
   productImagesChanged: boolean;
   variantDiff: VariantDiff[];
-  onVariantImagesChange: (variantId: number, urls: string[]) => void;
+  onVariantImagesChange: (variantId: number, update: (prev: string[]) => string[]) => void;
+  onPendingChange: (delta: 1 | -1) => void;
 }) {
   return (
     <div className="space-y-6">
@@ -30,7 +32,11 @@ export function EditorImagesTab({
           {productImagesChanged && <ChangedTag />}
         </h3>
         <p className="mb-3 text-[10px] text-outline">รูปแรกใช้เป็นรูปหน้าปกในตารางและหน้าร้าน</p>
-        <CloudinaryImageUploader urls={productImages} onChange={onProductImagesChange} />
+        <CloudinaryImageUploader
+          urls={productImages}
+          onChange={onProductImagesChange}
+          onPendingChange={onPendingChange}
+        />
       </div>
 
       {variantDiff.map((d) => (
@@ -43,7 +49,8 @@ export function EditorImagesTab({
           <VariantOptions options={d.v.options} className="mb-3 mt-1.5" />
           <CloudinaryImageUploader
             urls={d.draft?.images ?? []}
-            onChange={(urls) => onVariantImagesChange(d.v.id, urls)}
+            onChange={(update) => onVariantImagesChange(d.v.id, update)}
+            onPendingChange={onPendingChange}
           />
         </div>
       ))}

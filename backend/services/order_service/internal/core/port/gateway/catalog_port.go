@@ -17,12 +17,14 @@ type VariantSnapshot struct {
 	VariantName string
 	Price       float64
 	ImageURL    string
+	IsSellable  bool // false = admin ปิดขายสินค้าหรือ variant นี้อยู่
 }
 
 // CatalogClient interface สำหรับ fetch ข้อมูล variant จาก catalog_service
 // ใช้ใน PlaceOrder เพื่อ:
 //   1. server-side price lookup (ป้องกัน price tampering)
 //   2. denormalize product_name, variant_name, image_url ลง order_items
+//   3. ไม่รับ order ของที่ admin ปิดขายแล้ว
 type CatalogClient interface {
 	GetVariantSnapshot(ctx context.Context, variantID uint) (*VariantSnapshot, error)
 }

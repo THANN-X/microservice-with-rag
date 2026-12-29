@@ -22,7 +22,9 @@ import type {
   CatalogListResponse,
 } from "./types";
 
-const BFF = process.env.BFF_URL ?? "http://localhost:8080";
+// WHY || ไม่ใช่ ??: ค่าว่าง ("") ต้องนับว่าไม่ได้ตั้งด้วย (Docker ให้ค่าว่างเมื่อลืมประกาศ ARG)
+// ถ้าปล่อยผ่าน fetch จะได้ที่อยู่ที่ไม่มีชื่อเครื่อง หน้าร้านค้างโดยไม่มี error
+const BFF = process.env.BFF_URL || "http://localhost:8080";
 
 /* ─── Catalog read model → shop shapes ───
  * catalog_service (MongoDB) ส่ง field คนละชื่อกับ product_service:
@@ -56,7 +58,8 @@ function mapCatalogProduct(c: CatalogProduct): Product {
     description: c.description,
     image_urls: c.image_urls ?? [],
     is_active: c.is_active,
-    variants: (c.variants ?? []).map(mapCatalogVariant),
+    // ซ่อนตัวเลือกที่ admin ปิดขาย — เพื่อความสะดวกเท่านั้น ด่านจริงคือ order_service ที่ไม่รับ order
+    variants: (c.variants ?? []).filter((v) => v.is_active).map(mapCatalogVariant),
     categories: (c.categories ?? []).map(mapCatalogCategory),
     created_by: 0,
   };
@@ -104,6 +107,8 @@ export async function serverFetchProduct(id: number): Promise<Product | null> {
     });
     if (!res.ok) return null;
     const data: CatalogProduct = await res.json();
+    // catalog กรองสินค้าที่ปิดขายออกแค่จากหน้ารายการ เปิดด้วยลิงก์ตรงยังได้ → ให้หน้านี้เป็น 404
+    if (!data.is_active) return null;
     return mapCatalogProduct(data);
   } catch {
     return null;

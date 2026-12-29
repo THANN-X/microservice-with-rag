@@ -16,6 +16,9 @@ type CartCommandService interface {
 	// UpdateItemQuantity อัพเดตจำนวน item (quantity=0 จะลบ item ออก)
 	UpdateItemQuantity(ctx context.Context, userID uint, req *dto.UpdateCartItemReq) (*dto.CartRes, error)
 
+	// UpdateItemPrice เปลี่ยนราคาที่จดไว้ หลังลูกค้าได้เห็นราคาใหม่ตอนสั่งซื้อ
+	UpdateItemPrice(ctx context.Context, userID uint, variantID uint, price float64) error
+
 	// ClearCart ล้างตะกร้าทั้งหมด
 	ClearCart(ctx context.Context, userID uint) error
 }

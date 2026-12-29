@@ -14,6 +14,16 @@ import type { Attribute, Category, Product } from "@/lib/types";
 
 export type StatusFilter = "" | "active" | "inactive";
 
+/** เงื่อนไขที่ใช้ยิง API — รวมเป็นก้อนเดียวเพื่อให้ "เปลี่ยนตัวกรอง + กลับหน้า 1" เกิดพร้อมกัน = ยิงครั้งเดียว */
+type ListQuery = {
+  page: number;
+  search: string;
+  category: number | "";
+  status: StatusFilter;
+};
+
+const INITIAL_QUERY: ListQuery = { page: 1, search: "", category: "", status: "" };
+
 /** เลขหน้าที่จะโชว์เป็นปุ่ม — เลื่อนหน้าต่างตามหน้าปัจจุบัน สูงสุด MAX_BUTTONS ปุ่ม */
 function paginationRange(page: number, totalPages: number, maxButtons = 5): number[] {
   let start = Math.max(1, page - 2);
@@ -28,12 +38,11 @@ export function useProductList() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [attributes, setAttributes] = useState<Attribute[]>([]);
   const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
+  // search = ข้อความในช่องค้นหา (เปลี่ยนทุกตัวอักษร), query.search = คำที่ใช้ยิงจริง (หลัง debounce)
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState<number | "">("");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("");
+  const [query, setQuery] = useState<ListQuery>(INITIAL_QUERY);
+  const [reloadCount, setReloadCount] = useState(0);
   const [fetchError, setFetchError] = useState(false);
   const limit = APP_CONFIG.PAGINATION.ADMIN_TABLE;
 
@@ -43,47 +52,65 @@ export function useProductList() {
     attributeService.list().then(setAttributes).catch(() => {});
   }, []);
 
-  // useCallback: ป้องกัน function re-create ทุก render → dependency ใน useEffect ไม่กระตุกซ้ำ
-  const fetchProducts = useCallback(async () => {
-    setLoading(true);
-    setFetchError(false);
-    try {
-      const res = await productService.list({
-        page,
-        limit,
-        search: debouncedSearch || undefined,
-        category: categoryFilter === "" ? undefined : categoryFilter,
-        // undefined = ดึงทั้งหมด, true/false = กรองตามสถานะ
-        is_active: statusFilter === "" ? undefined : statusFilter === "active",
-      });
-      setProducts(res.items ?? []);
-      setTotal(res.total ?? 0);
-    } catch {
-      setFetchError(true);
-      setProducts([]);
-      setTotal(0);
-    } finally {
+  useEffect(() => {
+    // stale: query เปลี่ยนไปแล้วระหว่างรอ → ทิ้งคำตอบนี้ ไม่งั้นคำตอบเก่าที่มาช้าจะทับของใหม่
+    let stale = false;
+    const load = async () => {
+      setLoading(true);
+      setFetchError(false);
+      try {
+        const res = await productService.list({
+          page: query.page,
+          limit,
+          search: query.search || undefined,
+          category: query.category === "" ? undefined : query.category,
+          // undefined = ดึงทั้งหมด, true/false = กรองตามสถานะ
+          is_active: query.status === "" ? undefined : query.status === "active",
+        });
+        if (stale) return;
+        setProducts(res.items ?? []);
+        setTotal(res.total ?? 0);
+      } catch {
+        if (stale) return;
+        setFetchError(true);
+        setProducts([]);
+        setTotal(0);
+      }
       setLoading(false);
-    }
-  }, [page, limit, debouncedSearch, categoryFilter, statusFilter]);
+    };
+    load();
+    return () => {
+      stale = true;
+    };
+  }, [query, reloadCount, limit]);
 
-  useEffect(() => {
-    fetchProducts();
-  }, [fetchProducts]);
+  // สั่งโหลดใหม่ผ่านตัวนับ ไม่ใช่เรียก fetch ตรงๆ — ลบ/บันทึกเสร็จช้าหลังผู้ใช้เปลี่ยนตัวกรองไปแล้ว
+  // ก็ยังโหลดด้วยเงื่อนไขปัจจุบัน ไม่ใช่เงื่อนไขตอนที่กดปุ่ม
+  const refetch = useCallback(() => setReloadCount((n) => n + 1), []);
 
-  // Debounce: หน่วง 300ms ก่อนยิง API
+  // เปลี่ยนเงื่อนไขค้นหา/กรอง → กลับหน้า 1 เสมอ
+  // (ไม่งั้นค้างอยู่หน้า 5 ของผลลัพธ์เดิมที่อาจมีแค่ 1 หน้า → เจอตารางว่าง)
+  const setPage = useCallback(
+    (page: number) => setQuery((q) => (q.page === page ? q : { ...q, page })),
+    []
+  );
+  const setCategoryFilter = useCallback(
+    (category: number | "") => setQuery((q) => ({ ...q, category, page: 1 })),
+    []
+  );
+  const setStatusFilter = useCallback(
+    (status: StatusFilter) => setQuery((q) => ({ ...q, status, page: 1 })),
+    []
+  );
+
+  // Debounce: หน่วง 300ms ก่อนยิง API — คำเดิมคืน q ตัวเดิม React จะไม่ render/ยิงซ้ำ
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedSearch(search), 300);
+    const t = setTimeout(
+      () => setQuery((q) => (q.search === search ? q : { ...q, search, page: 1 })),
+      300
+    );
     return () => clearTimeout(t);
   }, [search]);
-
-  // Reset กลับหน้า 1 เมื่อเงื่อนไขค้นหา/กรองเปลี่ยน
-  // (ไม่งั้นค้างอยู่หน้า 5 ของผลลัพธ์เดิมที่อาจมีแค่ 1 หน้า → เจอตารางว่าง)
-  useEffect(() => {
-    // เช็คก่อนว่าถ้าไม่ได้อยู่หน้า 1 ค่อยเซ็ต จะได้ไม่ทริกเกอร์ให้มันเรนเดอร์ซ้ำซ้อนฟรีๆ
-    if (page !== 1) setPage(1);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedSearch, categoryFilter, statusFilter]);
 
   // WHAT: แปลง category tree เป็น list แบน ๆ เพื่อใช้ใน dropdown
   // WHY:  categories จาก API เป็น tree (มี children) — เดิม dropdown แสดงแค่ระดับบนสุด
@@ -101,12 +128,11 @@ export function useProductList() {
   }, [categories]);
 
   const hasActiveFilter =
-    debouncedSearch !== "" || categoryFilter !== "" || statusFilter !== "";
+    query.search !== "" || query.category !== "" || query.status !== "";
 
   const clearFilters = useCallback(() => {
     setSearch("");
-    setCategoryFilter("");
-    setStatusFilter("");
+    setQuery(INITIAL_QUERY);
   }, []);
 
   const totalPages = Math.ceil(total / limit) || 1;
@@ -118,18 +144,18 @@ export function useProductList() {
     flatCategories,
     loading,
     fetchError,
-    refetch: fetchProducts,
+    refetch,
     // ตัวกรอง
     search, setSearch,
-    categoryFilter, setCategoryFilter,
-    statusFilter, setStatusFilter,
+    categoryFilter: query.category, setCategoryFilter,
+    statusFilter: query.status, setStatusFilter,
     hasActiveFilter,
     clearFilters,
     // การแบ่งหน้า
-    page, setPage,
+    page: query.page, setPage,
     total,
     limit,
     totalPages,
-    pageButtons: paginationRange(page, totalPages),
+    pageButtons: paginationRange(query.page, totalPages),
   };
 }

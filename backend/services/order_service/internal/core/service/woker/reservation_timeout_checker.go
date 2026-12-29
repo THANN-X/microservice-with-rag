@@ -4,7 +4,7 @@
 //   - order ออกจาก PENDING ได้ทางเดียว: product_service จองสต็อกแล้วตอบผลกลับมา (HandleStockResult)
 //   - ถ้า ORDER_CREATED ไปจบที่ order.events.dlq (เช่น DB ฝั่ง product ล่มนานเกิน retry)
 //     จะไม่มีคำตอบกลับมาเลย → order ค้าง "รอดำเนินการ" ถาวร ลูกค้ากดลองใหม่กี่รอบก็ไม่ผ่าน
-//   - PaymentTimeoutChecker ดูแลแค่ AWAITING_PAYMENT ไม่ครอบคลุมเคสนี้
+//   - PaymentTimeoutChecker ดูแลแค่ CONFIRMED กับ AWAITING_PAYMENT ไม่ครอบคลุมเคสนี้
 //
 // WHY ยกเลิกได้โดยไม่ต้องคืน stock?
 //   - ณ เวลานั้น order service ไม่เคยได้ยินว่าจองสำเร็จ → ใช้ ExpireReservation (ไม่ raise OrderCancelledEvent)

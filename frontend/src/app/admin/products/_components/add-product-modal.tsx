@@ -42,6 +42,7 @@ export function AddProductModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState(0);
 
   // ฟอร์มยังว่างอยู่ไหม — ใช้ตัดสินว่าจะเตือนก่อนปิดหรือไม่
   const isDirty =
@@ -147,10 +148,10 @@ export function AddProductModal({
               </button>
               <button
                 onClick={handleSubmit}
-                disabled={saving || missingFields.length > 0}
+                disabled={saving || pendingUploads > 0 || missingFields.length > 0}
                 className="gradient-primary rounded-xl px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-primary/25 transition-all hover:shadow-xl disabled:opacity-50"
               >
-                {saving ? "กำลังบันทึก..." : "บันทึกสินค้า"}
+                {saving ? "กำลังบันทึก..." : pendingUploads > 0 ? "รอรูปอัปโหลด..." : "บันทึกสินค้า"}
               </button>
             </div>
           </div>
@@ -164,7 +165,8 @@ export function AddProductModal({
             </label>
             <CloudinaryImageUploader
               urls={form.image_urls}
-              onChange={(urls) => setForm((f) => ({ ...f, image_urls: urls }))}
+              onChange={(update) => setForm((f) => ({ ...f, image_urls: update(f.image_urls) }))}
+              onPendingChange={(delta) => setPendingUploads((n) => n + delta)}
             />
           </div>
 

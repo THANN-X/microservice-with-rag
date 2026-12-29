@@ -30,6 +30,7 @@ import type {
   Order,
   CreateOrderRequest,
   CreateOrderResponse,
+  PriceChangedItem,
   ProcessPaymentRequest,
   PaymentResponse,
   OrderHistory,
@@ -146,6 +147,10 @@ export const cartService = {
   updateItem: (variantId: number, data: UpdateCartItemRequest) =>
     api.put<Cart>(`/api/cart/items/${variantId}`, data),
 
+  // เปลี่ยนแค่ราคาที่จดไว้ ไม่แตะจำนวน
+  updateItemPrice: (variantId: number, price: number) =>
+    api.patch<void>(`/api/cart/items/${variantId}`, { price }),
+
   removeItem: (variantId: number) =>
     api.delete<Cart>(`/api/cart/items/${variantId}`),
 
@@ -179,6 +184,13 @@ const PAYMENT_RECEIVED_MESSAGE = "already been received";
 /** processPayment ถูกปฏิเสธเพราะเงินของ order นี้เข้าแล้ว → ห้ามให้ลูกค้าจ่ายซ้ำ */
 export const isPaymentAlreadyReceived = (e: unknown): boolean =>
   e instanceof ApiError && e.status === 409 && e.message.includes(PAYMENT_RECEIVED_MESSAGE);
+
+/** สร้าง order ไม่ได้เพราะราคาเปลี่ยน → รายการที่เปลี่ยน, ถ้าเป็น error อื่น → null */
+export const getPriceChanges = (e: unknown): PriceChangedItem[] | null => {
+  if (!(e instanceof ApiError) || e.status !== 409) return null;
+  const body = e.body as { code?: string; items?: PriceChangedItem[] };
+  return body.code === "PRICE_CHANGED" && body.items?.length ? body.items : null;
+};
 
 /* ─── Order History (read operations from MongoDB) ───
  * What: ดึงประวัติคำสั่งซื้อสำหรับแสดงผลในหน้า "Orders" ของ user

@@ -20,6 +20,10 @@ type fakeExpiredOrderRepo struct {
 	current map[string]*domain.Order
 	inTx    bool
 
+	findErr   error  // FindExpiredPaymentOrders พัง
+	afterFind func() // สิ่งที่เกิดขึ้นหลัง query เจอ order แต่ก่อน checker ลงมือ
+	limit     int    // limit ที่ checker ขอ
+
 	written map[string]domain.OrderStatus // status ที่ checker เขียนลง "DB" สำเร็จ
 	events  map[string][]string
 }
@@ -42,15 +46,35 @@ func (f *fakeExpiredOrderRepo) RunInTx(ctx context.Context, fn func(context.Cont
 	return fn(ctx)
 }
 
-func (f *fakeExpiredOrderRepo) FindExpiredPaymentOrders(context.Context, time.Duration) ([]*domain.Order, error) {
+func (f *fakeExpiredOrderRepo) withStatus(status domain.OrderStatus) []*domain.Order {
 	var out []*domain.Order
 	for _, o := range f.current {
-		if o.Status == domain.OrderStatusAwaitingPayment {
+		if o.Status == status {
 			copied := *o
 			out = append(out, &copied)
 		}
 	}
+	return out
+}
+
+func (f *fakeExpiredOrderRepo) FindExpiredPaymentOrders(context.Context, time.Duration) ([]*domain.Order, error) {
+	if f.findErr != nil {
+		return nil, f.findErr
+	}
+	return f.withStatus(domain.OrderStatusAwaitingPayment), nil
+}
+
+func (f *fakeExpiredOrderRepo) FindUnpaidConfirmedOrders(_ context.Context, _ time.Duration, limit int) ([]*domain.Order, error) {
+	f.limit = limit
+	out := f.withStatus(domain.OrderStatusConfirmed)
+	if f.afterFind != nil {
+		f.afterFind()
+	}
 	return out, nil
+}
+
+func (f *fakeExpiredOrderRepo) GetOrderByID(ctx context.Context, id string) (*domain.Order, error) {
+	return f.GetOrderByIDForUpdate(ctx, id)
 }
 
 func (f *fakeExpiredOrderRepo) GetOrderByIDForUpdate(_ context.Context, id string) (*domain.Order, error) {
@@ -408,4 +432,128 @@ func TestPaymentTimeout_NewChargeIssuedMeanwhile_WaitsForNextTick(t *testing.T) 
 	if got := f.orderStatus(); got != domain.OrderStatusCancelled {
 		t.Errorf("order status %s, want CANCELLED", got)
 	}
+}
+
+// ─── order ที่ค้าง CONFIRMED (จอง stock แล้วแต่ไม่ได้เริ่มจ่าย) ──────────────────────
+
+// payment = nil → ลูกค้าไม่เคยกดจ่าย
+func newUnpaidFixture(status gateway.ChargeStatus, payment *domain.Payment) *paymentTimeoutFixture {
+	f := newPaymentTimeoutFixture(status)
+	f.orders.current[testOrderID].Status = domain.OrderStatusConfirmed
+	delete(f.payments.byOrder, testOrderID)
+	if payment != nil {
+		f.payments.byOrder[testOrderID] = payment
+	}
+	return f
+}
+
+func paymentWithoutCharge(status domain.PaymentStatus) *domain.Payment {
+	p := pendingPayment()
+	p.GatewayChargeID = ""
+	p.Status = status
+	return p
+}
+
+func (f *paymentTimeoutFixture) wantUnpaidOrderCancelled(t *testing.T) {
+	t.Helper()
+	if got := f.orderStatus(); got != domain.OrderStatusCancelled {
+		t.Errorf("order status %s, want CANCELLED", got)
+	}
+	// ต้องเป็น ORDER_CANCELLED เท่านั้น — RESERVATION_FAILED ปิด order ให้ลูกค้าเห็นได้ แต่ stock จะไม่ถูกคืน
+	if want := []string{"ORDER_CANCELLED"}; !equal(f.orders.events[testOrderID], want) {
+		t.Errorf("events %v, want %v", f.orders.events[testOrderID], want)
+	}
+}
+
+func TestUnpaidOrder_NeverPressedPay_CancelsWithoutGateway(t *testing.T) {
+	f := newUnpaidFixture(gateway.ChargeStatusOpen, nil)
+
+	f.checker.checkExpired(context.Background())
+
+	f.wantUnpaidOrderCancelled(t)
+	if len(f.gw.statusCalls) != 0 {
+		t.Errorf("status calls %v, want none without a charge", f.gw.statusCalls)
+	}
+	if f.orders.limit <= 0 {
+		t.Errorf("limit %d, want a bounded batch per tick", f.orders.limit)
+	}
+}
+
+// กดจ่ายแล้วแต่ Stripe ล่ม → payment FAILED ไม่มี charge ID, order ยัง CONFIRMED → ไม่มีเงินค้างที่ไหน
+func TestUnpaidOrder_PaymentAttemptFailed_Cancels(t *testing.T) {
+	f := newUnpaidFixture(gateway.ChargeStatusOpen, paymentWithoutCharge(domain.PaymentStatusFailed))
+
+	f.checker.checkExpired(context.Background())
+
+	f.wantUnpaidOrderCancelled(t)
+}
+
+// service ดับหลังออก charge แต่ก่อนจดลง DB → payment ค้าง PENDING ไม่มี charge ID
+func TestUnpaidOrder_CrashedDuringCharge_CancelsAndClosesPayment(t *testing.T) {
+	f := newUnpaidFixture(gateway.ChargeStatusOpen, paymentWithoutCharge(domain.PaymentStatusPending))
+
+	f.checker.checkExpired(context.Background())
+
+	f.wantUnpaidOrderCancelled(t)
+	if got := f.paymentStatus(); got != domain.PaymentStatusFailed {
+		t.Errorf("payment status %s, want FAILED", got)
+	}
+}
+
+// CONFIRMED แต่มี charge ID (โค้ดตอนนี้สร้างสภาพนี้ไม่ได้ แต่ถ้ามีข้อมูลแบบนี้อยู่) และเงินเข้าแล้ว
+// → ห้ามยกเลิกแล้วลืมเงิน ต้องปิดเป็น PAID ทางเดียวกับ AWAITING_PAYMENT
+func TestUnpaidOrder_MoneyAlreadyTaken_ReconcilesToPaid(t *testing.T) {
+	f := newUnpaidFixture(gateway.ChargeStatusSucceeded, pendingPayment())
+
+	f.checker.checkExpired(context.Background())
+
+	if f.orderStatus() != domain.OrderStatusPaid || f.paymentStatus() != domain.PaymentStatusSuccess {
+		t.Errorf("order %s payment %s, want PAID and SUCCESS", f.orderStatus(), f.paymentStatus())
+	}
+	if want := []string{"ORDER_PAID"}; !equal(f.orders.events[testOrderID], want) {
+		t.Errorf("events %v, want %v", f.orders.events[testOrderID], want)
+	}
+}
+
+// ถาม gateway ไม่ได้ = ไม่รู้ว่าเงินเข้าหรือยัง → ห้ามยกเลิก
+func TestUnpaidOrder_GatewayErrorWithCharge_LeavesOrder(t *testing.T) {
+	f := newUnpaidFixture(gateway.ChargeStatusOpen, pendingPayment())
+	f.gw.statusErr = errors.New("stripe: 503 service unavailable")
+
+	f.checker.checkExpired(context.Background())
+
+	if got := f.orderStatus(); got != domain.OrderStatusConfirmed {
+		t.Errorf("order status %s, want CONFIRMED kept", got)
+	}
+}
+
+// ลูกค้ากดจ่ายและได้ QR ไปหลัง query ของ checker → ห้ามปิด QR ที่เพิ่งออก และห้ามยกเลิก order
+func TestUnpaidOrder_CustomerStartsPayingAfterQuery_KeepsNewQR(t *testing.T) {
+	f := newUnpaidFixture(gateway.ChargeStatusOpen, nil)
+	f.orders.afterFind = func() {
+		f.orders.current[testOrderID].Status = domain.OrderStatusAwaitingPayment
+		f.payments.byOrder[testOrderID] = pendingPayment()
+	}
+
+	f.checker.checkExpired(context.Background())
+
+	if got := f.orderStatus(); got != domain.OrderStatusAwaitingPayment {
+		t.Errorf("order status %s, want AWAITING_PAYMENT kept", got)
+	}
+	if len(f.gw.cancelled) != 0 {
+		t.Errorf("cancelled charges %v, want the new QR left open", f.gw.cancelled)
+	}
+	if len(f.orders.events) != 0 {
+		t.Errorf("events %v, want none", f.orders.events)
+	}
+}
+
+// query ของ AWAITING_PAYMENT พัง ต้องไม่ทำให้ order CONFIRMED ค้างไปด้วย
+func TestUnpaidOrder_OtherQueryFails_StillCancels(t *testing.T) {
+	f := newUnpaidFixture(gateway.ChargeStatusOpen, nil)
+	f.orders.findErr = errors.New("db timeout")
+
+	f.checker.checkExpired(context.Background())
+
+	f.wantUnpaidOrderCancelled(t)
 }

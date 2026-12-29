@@ -330,6 +330,19 @@ func (o *Order) MarkPaymentFailed(reason string) error {
 	return nil
 }
 
+// ExpireUnpaid transitions CONFIRMED → CANCELLED เมื่อจอง stock ให้แล้วแต่ลูกค้าไม่ได้เริ่มจ่ายภายในกำหนด
+// (เรียกโดย PaymentTimeoutChecker)
+// Raise OrderCancelledEvent เหมือนการยกเลิกปกติ → product_service release stock และ order_history ปิด order
+//
+// WHY รับเฉพาะ CONFIRMED ทั้งที่ Cancel() รับได้หลายสถานะ?
+//   - PAID ก็ผ่าน Cancel() ได้ → ถ้า caller พลาด order ที่จ่ายแล้วจะถูกยกเลิกโดยไม่ได้จดคืนเงิน
+func (o *Order) ExpireUnpaid() error {
+	if o.Status != OrderStatusConfirmed {
+		return ErrInvalidOrderTransition
+	}
+	return o.Cancel("ไม่ได้ชำระเงินภายในเวลาที่กำหนด กรุณาสั่งซื้อใหม่")
+}
+
 // Cancel transitions order ไปยัง CANCELLED status
 //
 // WHY logic แตกต่างตาม current status?

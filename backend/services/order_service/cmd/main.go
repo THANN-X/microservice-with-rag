@@ -90,7 +90,10 @@ func main() {
 	outboxProcessor := woker.NewOutboxProcessor(outboxRepo, kafkaProducer)
 	go outboxProcessor.Start(ctx)
 
-	// PaymentTimeoutChecker: auto-cancel orders ที่อยู่ใน AWAITING_PAYMENT นานเกิน 30 นาที
+	// PaymentTimeoutChecker: auto-cancel orders ที่จอง stock ไว้แต่ไม่ได้จ่ายใน 30 นาที
+	//   CONFIRMED        : นับจากจอง stock สำเร็จ (ยังไม่กดจ่าย)
+	//   AWAITING_PAYMENT : นับใหม่จากตอนที่ออก QR / client_secret สำเร็จครั้งแรก
+	//   → stock 1 ชิ้นถูกถือไว้โดยไม่ได้จ่ายนานสุดราว 60 นาที
 	paymentChecker := woker.NewPaymentTimeoutChecker(cmdRepo, paymentRepo, paymentGateway, 30*time.Minute)
 	go paymentChecker.Start(ctx)
 
