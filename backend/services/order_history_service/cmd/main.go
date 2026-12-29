@@ -91,6 +91,7 @@ func main() {
 
 	// --- HTTP server ---
 	app := fiber.New(health.ServerConfig(fiber.Config{}))
+	app.Use(health.Recover("order-history")) // ต้องเป็นตัวแรก: panic ใน handler → 500 แทน service ดับ
 
 	checker := health.New("order-history").Add("mongo", func(ctx context.Context) error {
 		return mongoClient.Ping(ctx, nil)

@@ -257,3 +257,30 @@ func TestChat_InputLimits(t *testing.T) {
 		})
 	}
 }
+
+// panic ระหว่างคุยกับ ai_service → stream ของคนนั้นจบ แต่ BFF ต้องยังรับคนถัดไปได้
+func TestChat_UpstreamPanics_ServerSurvives(t *testing.T) {
+	calls := 0
+	ai := newFakeAI(func(_ context.Context, ch chan<- *dto.ChatResponseChunk) error {
+		calls++
+		if calls == 1 {
+			panic("bad chunk")
+		}
+		ch <- &dto.ChatResponseChunk{EventType: "text", TextContent: "second answer"}
+		return nil
+	})
+	_, url := startChatServer(t, ai, fiber.Config{}, nil)
+
+	first := postChat(t, url)
+	if _, err := io.ReadAll(first.Body); err != nil { // ต้องจบเอง ไม่ค้างจนครบ streamTimeout
+		t.Fatalf("read first stream: %v", err)
+	}
+	first.Body.Close()
+
+	second := postChat(t, url)
+	body, err := io.ReadAll(second.Body)
+	second.Body.Close()
+	if err != nil || !strings.Contains(string(body), "second answer") {
+		t.Fatalf("second chat = %q, %v; want an answer after the first one panicked", body, err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"logs"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -124,10 +125,14 @@ func (h *ChatHandler) Chat(c *fiber.Ctx) error {
 		// cancel ตอน writer จบไม่ว่าด้วยเหตุผลใด → gRPC stream ไปยัง ai_service ถูกปิด
 		// และ goroutine ด้านล่างเลิกส่ง chunk (ChatStream ต้อง select ctx.Done() ตอนส่ง)
 		defer cancel()
+		// WHY ดักทั้งสอง goroutine? health.Recover ครอบแค่ handler ซึ่งจบไปแล้ว
+		//   ถ้าไม่ดัก แชตของคนเดียวพัง = BFF ดับ = ทั้งเว็บใช้ไม่ได้
+		defer logs.Recover("bff: chat stream writer")
 		ch := make(chan *dto.ChatResponseChunk)
 
 		go func() {
 			defer close(ch)
+			defer logs.Recover("bff: chat upstream")
 			_ = h.svc.ChatStream(streamCtx, &req, ch)
 		}()
 

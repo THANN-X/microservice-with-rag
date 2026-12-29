@@ -69,7 +69,7 @@ func (p *OutboxProcessor) Start(ctx context.Context) {
 			if now.Before(p.pausedUntil) {
 				continue // Kafka/DB เพิ่งล่ม → ยังไม่ถึงเวลาลองใหม่
 			}
-			p.afterBatch(now, p.processBatch(ctx))
+			p.afterBatch(now, p.safeBatch(ctx))
 		}
 	}
 }
@@ -85,6 +85,19 @@ func (p *OutboxProcessor) afterBatch(now time.Time, pause bool) {
 	p.backoff = min(max(p.backoff*2, pauseBackoffInitial), pauseBackoffMax)
 	p.pausedUntil = now.Add(p.backoff)
 	logs.Warn(fmt.Sprintf("order outbox: pausing for %s", p.backoff))
+}
+
+// safeBatch คือ processBatch ที่ panic แล้วไม่ทำให้ service ดับ โดยนับเป็น "พักก่อน" เหมือน Kafka/DB ล่ม
+// WHY ไม่เพิ่ม RetryCount ของ message? ยังไม่รู้ว่าเป็นความผิดของ message
+//
+//	(เช่น producer ถูกปิดระหว่าง shutdown ก็ panic ได้) ถ้านับจะโดน mark FAILED ทั้งที่ข้อมูลปกติ
+func (p *OutboxProcessor) safeBatch(ctx context.Context) (pause bool) {
+	pause = true
+	_ = logs.Protect("order outbox", func() error {
+		pause = p.processBatch(ctx)
+		return nil
+	})
+	return pause
 }
 
 // processBatch ส่ง PENDING events ทีละตัวตามลำดับ created_at

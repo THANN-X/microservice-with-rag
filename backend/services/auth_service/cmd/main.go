@@ -95,6 +95,7 @@ func main() {
 
 	// What: สร้าง Fiber app instance
 	app := fiber.New(health.ServerConfig(fiber.Config{}))
+	app.Use(health.Recover("auth")) // ต้องเป็นตัวแรก: panic ใน handler → 500 แทน service ดับ
 
 	// What: /healthz + /readyz สำหรับ docker healthcheck — ต้องมาก่อน route ที่มี guard
 	checker := health.New("auth").Add("postgres", health.SQL(sqlDB))

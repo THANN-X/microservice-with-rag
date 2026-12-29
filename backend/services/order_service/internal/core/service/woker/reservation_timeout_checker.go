@@ -54,6 +54,8 @@ func (c *ReservationTimeoutChecker) Start(ctx context.Context) {
 }
 
 func (c *ReservationTimeoutChecker) checkStale(ctx context.Context) {
+	defer logs.Recover("reservation timeout checker") // พังรอบนี้ → รอบหน้ายังทำต่อ
+
 	orders, err := c.cmdRepo.FindStalePendingOrders(ctx, c.timeout, reservationTimeoutBatch)
 	if err != nil {
 		logs.Error("Failed to fetch stale pending orders: " + err.Error())
@@ -62,7 +64,8 @@ func (c *ReservationTimeoutChecker) checkStale(ctx context.Context) {
 
 	for _, order := range orders {
 		// WHY ไม่หยุดเมื่อพังตัวเดียว? — order แต่ละตัวอยู่คนละ TX ไม่เกี่ยวกัน รอบหน้าจะลองตัวที่พังใหม่เอง
-		if err := c.expireOrder(ctx, order.ID); err != nil {
+		// ดัก panic ทีละใบ → ใบที่พังไม่ทำให้ service ดับ และไม่บังใบที่ต่อคิวอยู่
+		if err := logs.Protect("reservation timeout checker", func() error { return c.expireOrder(ctx, order.ID) }); err != nil {
 			logs.Error(fmt.Sprintf("Failed to expire pending order %s: %v", order.ID, err))
 		}
 	}

@@ -84,6 +84,8 @@ func (c *PaymentTimeoutChecker) Start(ctx context.Context) {
 }
 
 func (c *PaymentTimeoutChecker) checkExpired(ctx context.Context) {
+	defer logs.Recover("payment timeout checker") // พังรอบนี้ → รอบหน้ายังทำต่อ
+
 	// WHY ไม่ return เมื่อ query แรกพัง? — สอง query ไม่เกี่ยวกัน พังตัวเดียวไม่ควรทำให้อีกกลุ่มค้างไปด้วย
 	awaiting, err := c.cmdRepo.FindExpiredPaymentOrders(ctx, c.timeout)
 	if err != nil {
@@ -95,7 +97,8 @@ func (c *PaymentTimeoutChecker) checkExpired(ctx context.Context) {
 	}
 
 	for _, order := range append(awaiting, unpaid...) {
-		if err := c.resolveExpiredOrder(ctx, order.ID, order.Status); err != nil {
+		// ดัก panic ทีละใบ → ใบที่พังไม่ทำให้ service ดับ และไม่บังใบที่ต่อคิวอยู่
+		if err := logs.Protect("payment timeout checker", func() error { return c.resolveExpiredOrder(ctx, order.ID, order.Status) }); err != nil {
 			// order ยังอยู่สถานะเดิม → query ข้างบนจะหยิบมาอีกในรอบหน้า
 			logs.Error(fmt.Sprintf("Expired order %s left as is, will retry next tick: %v", order.ID, err))
 		}
