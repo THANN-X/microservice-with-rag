@@ -145,13 +145,19 @@ export default async function HomePage() {
                 <div className="flex items-center justify-between">
                   <span className="text-2xl font-black text-primary">{formatBaht(getMinPrice(featured.variants))}</span>
                   {featured.variants?.[0] && (
-                    <AddToCartButton
-                      variantId={featured.variants[0].id}
-                      meta={{ name: featured.name, price: featured.variants[0].price, image: featured.image_urls?.[0], sku: featured.variants[0].sku }}
-                      className="relative z-10 w-12 h-12 rounded-xl bg-primary text-white flex items-center justify-center hover:bg-primary-dim transition-colors"
-                    >
-                      <span className="material-symbols-outlined text-[20px]">add_shopping_cart</span>
-                    </AddToCartButton>
+                    featured.variants[0].stock > 0 ? (
+                      <AddToCartButton
+                        variantId={featured.variants[0].id}
+                        meta={{ name: featured.name, price: featured.variants[0].price, image: featured.image_urls?.[0], sku: featured.variants[0].sku }}
+                        className="relative z-10 w-12 h-12 rounded-xl bg-primary text-white flex items-center justify-center hover:bg-primary-dim transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[20px]">add_shopping_cart</span>
+                      </AddToCartButton>
+                    ) : (
+                      <span className="relative z-10 text-[10px] font-bold text-error bg-error/8 border border-error/20 px-2 py-1 rounded-lg whitespace-nowrap">
+                        หมดแล้ว
+                      </span>
+                    )
                   )}
                 </div>
               </div>
@@ -182,13 +188,19 @@ export default async function HomePage() {
               <div className="flex items-center justify-between">
                 <span className="text-lg font-black text-primary">{formatBaht(getMinPrice(product.variants))}</span>
                 {product.variants?.[0] && (
-                  <AddToCartButton
-                    variantId={product.variants[0].id}
-                    meta={{ name: product.name, price: product.variants[0].price, image: product.image_urls?.[0], sku: product.variants[0].sku }}
-                    className="relative z-10 w-9 h-9 rounded-lg bg-primary/5 text-primary flex items-center justify-center hover:bg-primary hover:text-white transition-colors"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">add</span>
-                  </AddToCartButton>
+                  product.variants[0].stock > 0 ? (
+                    <AddToCartButton
+                      variantId={product.variants[0].id}
+                      meta={{ name: product.name, price: product.variants[0].price, image: product.image_urls?.[0], sku: product.variants[0].sku }}
+                      className="relative z-10 w-9 h-9 rounded-lg bg-primary/5 text-primary flex items-center justify-center hover:bg-primary hover:text-white transition-colors"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">add</span>
+                    </AddToCartButton>
+                  ) : (
+                    <span className="relative z-10 text-[10px] font-bold text-error bg-error/8 border border-error/20 px-2 py-1 rounded-lg whitespace-nowrap">
+                      หมดแล้ว
+                    </span>
+                  )
                 )}
               </div>
             </div>

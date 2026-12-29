@@ -33,12 +33,28 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./docker-entrypoint-initdb.d:/docker-entrypoint-initdb.d
+    # เขียว = service ใช้งานได้จริง: APP_DB_USER login เข้าฐานข้อมูลได้ครบทุกก้อน และสร้างตารางได้
+    # WHY ไม่ใช้ pg_isready? มันถามแค่ว่า Postgres รับสายไหม ฐานข้อมูลที่ไม่มีจริงก็ยังตอบว่าพร้อม
+    #     init script ที่ล้มกลางทางจึงเคยขึ้นเขียว ทั้งที่ไม่มีฐานข้อมูลหรือ user (วิธีซ่อมอยู่บนสุดของ init-multiple-dbs.sh)
+    # WHY เช็คสิทธิ์ CREATE? เป็นสิ่งสุดท้ายที่ init script ให้กับแต่ละก้อน → มีครบทุกก้อน = script จบครบ
+    # WHY -h db? เข้าทางเดียวกับ service จึงตรวจรหัสผ่านด้วย (127.0.0.1 กับ socket ใน image นี้ไม่ถามรหัส)
+    #     และระหว่างรัน init script Postgres ยังไม่เปิดรับทาง network → ไม่เขียวก่อนเสร็จ
+    # ดูว่าแดงเพราะอะไร: docker compose logs db
+    #     (ไม่มี user กับรหัสผิด ขึ้น "password authentication failed" เหมือนกัน ถ้าไม่มี user จะมี Role "..." does not exist ต่อท้าย)
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d auth_db" ]
+      test:
+        - CMD-SHELL
+        - |
+          [ -n "$$POSTGRES_MULTIPLE_DATABASES" ] || { echo "POSTGRES_DB_NAMES is empty"; exit 1; }
+          export PGPASSWORD="$$APP_DB_PASSWORD"
+          for db in $$(echo "$$POSTGRES_MULTIPLE_DATABASES" | tr ',' ' '); do
+            can_create=$$(psql -h db -U "$$APP_DB_USER" -d "$$db" -tAc "SELECT has_schema_privilege('public', 'CREATE')") || exit 1
+            [ "$$can_create" = t ] || { echo "$$APP_DB_USER cannot create tables in $$db"; exit 1; }
+          done
       interval: 5s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      start_period: 30s
     restart: unless-stopped
 
   pgadmin:
