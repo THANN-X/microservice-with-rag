@@ -47,6 +47,31 @@ jobs:
     needs: detect
     if: ${{ needs.detect.outputs.go == 'true' }}
     runs-on: ubuntu-latest
+    # WHY ต้องมี DB จริง? row lock, การชนกันของ transaction และเงื่อนไข update ของ MongoDB ใช้ตัวปลอมพิสูจน์ไม่ได้
+    #     เทสต์พวกนี้ข้ามตัวเองเมื่อไม่ได้ตั้งตัวแปร *_TEST_DSN / *_TEST_MONGO_URI → CI เคยเขียวโดยไม่เคยรันเลย
+    # NOTE: เวอร์ชันต้องตรงกับ docker-compose.yml
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: order_db
+        ports: [ "5432:5432" ]
+        # -h 127.0.0.1: ระหว่างสร้างฐานข้อมูลครั้งแรก Postgres รับแค่ทาง socket → ไม่นับว่าพร้อมก่อนเวลา
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      mongo:
+        image: mongo:7
+        ports: [ "27017:27017" ]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 2s --health-timeout 10s --health-retries 30
+    env:
+      ORDER_SERVICE_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=order_db sslmode=disable
+      PRODUCT_SERVICE_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=product_db sslmode=disable
+      CATALOG_SERVICE_TEST_MONGO_URI: mongodb://127.0.0.1:27017
+      ORDER_HISTORY_SERVICE_TEST_MONGO_URI: mongodb://127.0.0.1:27017
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -57,25 +82,40 @@ jobs:
       - name: Verify Go version
         run: go version    
 
+      # WHY แยกก้อนจาก order_db? สอง service มีตาราง outbox_event ชื่อเดียวกัน แต่ชนิดคอลัมน์ไม่ตรงกัน (id เป็น varchar กับ uuid)
+      - name: Create product_db
+        run: docker exec ${{ job.services.postgres.id }} createdb -U postgres product_db
+
       # วนทุก module ทุกครั้งที่ filter go ตรง ไม่ได้เลือกเฉพาะ module ที่ diff แตะ
       # ผลคือแก้ pkg ตัวไหน service ทุกตัวที่ replace ไปหามันก็ถูก build/test ใหม่ด้วยอยู่แล้ว
       # NOTE: pkg ใช้ find เพราะซ้อนกันได้หลายชั้น (เช่น pkg/utils/errs) ส่วน pkg/utils เองไม่มี go.mod
       #       ถ้าวันหลังมี go.mod ซ้อนใน module อื่น ./... ของตัวนอกจะไม่รวมตัวใน แต่ find เจอแยกให้เอง
+      # WHY -v แล้วหา SKIP? เทสต์ที่ถูกข้ามยังนับว่าผ่าน ถ้าชื่อตัวแปร DB ผิดหรือหายไป จะไม่มีอะไรเตือน
+      #     ยอมให้ข้ามได้แค่ TestStripe* เพราะต้องใช้ key จริงของ Stripe
       - name: Vet + Build + Test
         run: |
+          set -o pipefail   # ไม่ใส่ = ได้ผลของ tee แทน go test → เทสต์พังก็ยังเขียว
+          log=$(mktemp)
           found=0
           fail=0
           for dir in backend/services/*/ backend/bff/ $(find backend/pkg -name go.mod -exec dirname {} \; | sort); do
             if [ -f "$dir/go.mod" ]; then
               found=$((found + 1))
               echo "==> building $dir"
-              (cd "$dir" && go vet ./... && go build ./... && go test ./...) || fail=$((fail + 1))
+              (cd "$dir" && go vet ./... && go build ./... && go test -v ./...) 2>&1 | tee -a "$log" || fail=$((fail + 1))
             fi
           done
 
           if [ "$found" -eq 0 ]; then
             echo "ERROR: Not found go module"
             exit 1
+          fi
+
+          skipped=$(grep -E '^ *--- SKIP' "$log" | grep -v ' TestStripe' || true)
+          if [ -n "$skipped" ]; then
+            echo "ERROR: these tests were skipped, check the *_TEST_* variables of this job"
+            echo "$skipped"
+            fail=$((fail + 1))
           fi
 
           echo "==> built $found modules, $fail failed"
