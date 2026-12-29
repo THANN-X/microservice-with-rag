@@ -65,6 +65,7 @@ func (s *orderCommandService) PlaceOrder(ctx context.Context, customerID uint, r
 	//   - catalog_service ยังไม่มี batch endpoint; ค่าเฉลี่ย เพราะ order มี item ไม่กี่ item (ปกติ 1-5)
 	//   - TODO: เพิ่ม GET /catalog/variants/batch?ids=1,2,3 ถ้าต้องการ optimize
 	items := mapper.ToOrderItemsDomain(req.Items)
+	var priceChanges []domain.PriceChange
 	for i, reqItem := range req.Items {
 		snap, err := s.catalogClient.GetVariantSnapshot(ctx, reqItem.VariantID)
 		if err != nil {
@@ -76,10 +77,25 @@ func (s *orderCommandService) PlaceOrder(ctx context.Context, customerID uint, r
 			return nil, errs.NewProductInactiveError(fmt.Sprintf(
 				"%s (%s) is no longer for sale, please remove it from your cart", snap.ProductName, snap.VariantName))
 		}
-		items[i].UnitPrice = snap.Price
+		// WHY เก็บไว้ก่อน ไม่ return ทันที?
+		//   - ราคาเปลี่ยนหลายชิ้น → บอกครบในครั้งเดียว ลูกค้าไม่ต้องกดสั่งแล้วโดนปฏิเสธทีละชิ้น
+		//   - ชิ้นหลังอาจถูกปิดขาย (410) ซึ่งต้องแก้ก่อน ยืนยันราคาใหม่ไปก็ยังสั่งไม่ได้
+		if reqItem.ExpectedPrice != nil && !domain.SamePrice(*reqItem.ExpectedPrice, snap.Price) {
+			priceChanges = append(priceChanges, domain.PriceChange{
+				VariantID:     reqItem.VariantID,
+				ProductName:   snap.ProductName,
+				VariantName:   snap.VariantName,
+				ExpectedPrice: *reqItem.ExpectedPrice,
+				CurrentPrice:  snap.Price,
+			})
+		}
+		items[i].UnitPrice = snap.Price // ราคาจาก catalog เสมอ ไม่ว่า client จะส่งอะไรมา
 		items[i].ProductName = snap.ProductName
 		items[i].VariantName = snap.VariantName
 		items[i].ImageURL = snap.ImageURL
+	}
+	if len(priceChanges) > 0 {
+		return nil, &domain.PriceChangedError{Changes: priceChanges}
 	}
 
 	address := mapper.ToShippingAddressDomain(req.ShippingAddress)

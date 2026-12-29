@@ -20,6 +20,11 @@ type CreateOrderReq struct {
 type CreateOrderItemReq struct {
 	VariantID uint `json:"variant_id" validate:"required"`
 	Quantity  int  `json:"quantity"   validate:"required,min=1"`
+
+	// ExpectedPrice ราคาต่อชิ้นที่ลูกค้าเห็นบนหน้าจอ (ไม่บังคับ) — ใช้เทียบเท่านั้น ห้ามใช้คิดเงิน
+	// WHY ต้องมี? — ตะกร้าจดราคาไว้ตอนหยิบใส่ ถ้าร้านเปลี่ยนราคาหลังจากนั้น ลูกค้าเห็น 1,000 แต่ถูกคิด 1,200
+	// WHY pointer? — แยก "ไม่ได้ส่งมา" (หน้าเว็บรุ่นเก่า → ไม่เทียบ) ออกจาก "ส่ง 0 มา" (→ ไม่ตรงกับราคาจริง)
+	ExpectedPrice *float64 `json:"expected_price" validate:"omitempty,gte=0"`
 }
 
 // ShippingAddressReq ที่อยู่จัดส่ง (ทุก field required)

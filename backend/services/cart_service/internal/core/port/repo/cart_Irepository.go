@@ -21,6 +21,9 @@ type CartCommandRepository interface {
 	// SetItemQuantity — กำหนดจำนวน item ตรงๆ (ใช้ตอน PUT /cart/items/:variantId)
 	SetItemQuantity(ctx context.Context, cartID uint, variantID uint, quantity int) error
 
+	// SetItemPrice — เปลี่ยนราคาที่จดไว้ (ใช้ตอน PATCH /cart/items/:variantId)
+	SetItemPrice(ctx context.Context, cartID uint, variantID uint, price float64) error
+
 	// RemoveItem — ลบ item ออกจากตะกร้า
 	RemoveItem(ctx context.Context, cartID uint, variantID uint) error
 

@@ -43,6 +43,7 @@ func main() {
 	cart.Get("/", handler.GetCart)
 	cart.Post("/items", handler.AddItem)
 	cart.Put("/items/:variantId", handler.UpdateItemQuantity)
+	cart.Patch("/items/:variantId", handler.UpdateItemPrice)
 	cart.Delete("/items/:variantId", handler.RemoveItem)
 	cart.Delete("/", handler.ClearCart)
 

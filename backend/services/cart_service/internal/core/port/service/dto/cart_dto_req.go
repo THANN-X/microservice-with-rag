@@ -17,3 +17,9 @@ type UpdateCartItemReq struct {
 	VariantID uint `json:"variant_id"`
 	Quantity  int  `json:"quantity" validate:"min=0"`
 }
+
+// UpdateCartItemPriceReq — PATCH /cart/items/:variantId
+// ราคาในตะกร้าใช้แสดงผลเท่านั้น ตอนสั่งซื้อ order_service คิดเงินจากราคา catalog เสมอ
+type UpdateCartItemPriceReq struct {
+	Price float64 `json:"price" validate:"gt=0"`
+}

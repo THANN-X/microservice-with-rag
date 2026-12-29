@@ -168,6 +168,7 @@ interface CartState {
   refresh: () => Promise<void>;
   addItem: (variantId: number, quantity: number, meta?: { name: string; price: number; image?: string; sku?: string }) => Promise<boolean>; // false = เพิ่มไม่สำเร็จ (ขึ้น toast ให้แล้ว)
   updateItem: (payload: UpdateItemPayload) => void;
+  updatePrices: (prices: Map<number, number>) => void; // variantId → ราคาใหม่
   removeItem: (variantId: number) => Promise<void>;
   clearCart: () => Promise<void>;
 }
@@ -401,6 +402,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
     debounceTimers.current.set(variantId, setTimeout(() => saveQuantity(variantId), 400));
   };
 
+  // What: เปลี่ยนราคาในตะกร้าเป็นราคาปัจจุบัน หลังร้านปรับราคา
+  // Why ไม่สนว่าบันทึกสำเร็จไหม: ถ้าไม่สำเร็จ ครั้งหน้าจอโชว์ราคาเก่า แล้ว order_service จะเตือนลูกค้าอีกรอบ
+  // Why ไม่มีทางของ guest: เรียกจากหน้า checkout ซึ่งต้อง login ก่อน
+  const updatePrices = (prices: Map<number, number>) => {
+    setCart((prev) =>
+      prev && {
+        ...prev,
+        items: prev.items.map((i) => ({ ...i, price: prices.get(i.variant_id) ?? i.price })),
+      }
+    );
+    prices.forEach((price, variantId) => {
+      enqueue(() => cartService.updateItemPrice(variantId, price)).catch(() => {});
+    });
+  };
+
   const removeItem = async (variantId: number) => {
     if (isGuest) {
       // #2 Guest cart remove
@@ -448,7 +464,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   return (
     <CartContext.Provider
-      value={{ cart, itemCount, loading, addingItem, isGuest, updatingItems, refresh, addItem, updateItem, removeItem, clearCart }}
+      value={{ cart, itemCount, loading, addingItem, isGuest, updatingItems, refresh, addItem, updateItem, updatePrices, removeItem, clearCart }}
     >
       {children}
     </CartContext.Provider>

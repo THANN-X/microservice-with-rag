@@ -34,7 +34,8 @@ export function setAccessToken(token: string | null): void {
  *       ยังเป็น Error เหมือนเดิม → โค้ดที่เช็ค instanceof Error ใช้ต่อได้
  */
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  // body = คำตอบทั้งก้อน สำหรับ error ที่มีข้อมูลมากกว่าข้อความ (ดู getPriceChanges ใน services.ts)
+  constructor(message: string, readonly status: number, readonly body?: unknown) {
     super(message);
     this.name = "ApiError";
   }
@@ -85,7 +86,7 @@ async function request<T>(
     const body = await res.json().catch(() => ({}));
     const backendError = body.error || body.message || body.details;
   
-    throw new ApiError(backendError ?? `Request failed: ${res.status}`, res.status);
+    throw new ApiError(backendError ?? `Request failed: ${res.status}`, res.status, body);
   }
 
   if (res.status === 204) return {} as T;

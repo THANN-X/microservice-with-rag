@@ -4,7 +4,10 @@
 //   - ป้องกัน magic string ("order not found") กระจายในโค้ด
 package domain
 
-import "errors"
+import (
+	"errors"
+	"math"
+)
 
 var (
 	// Aggregate not found
@@ -32,3 +35,28 @@ var (
 	ErrPaymentAlreadyExists = errors.New("payment already exists for this order")
 	ErrPaymentNotFound      = errors.New("payment not found")
 )
+
+// PriceChange คือสินค้า 1 ชิ้นที่ราคาบนหน้าจอลูกค้าไม่ตรงกับราคา catalog ตอนกดสั่ง
+type PriceChange struct {
+	VariantID     uint
+	ProductName   string
+	VariantName   string
+	ExpectedPrice float64 // ราคาที่ลูกค้าเห็น
+	CurrentPrice  float64 // ราคาที่จะคิดเงินจริง
+}
+
+// PriceChangedError: ไม่สร้าง order เพราะลูกค้ายังไม่เคยเห็นราคาที่จะถูกคิด
+// WHY เป็น struct แทน sentinel? — หน้าเว็บต้องรู้ว่าชิ้นไหนเปลี่ยนเป็นเท่าไร ถึงจะให้ลูกค้ายืนยันใหม่ได้
+type PriceChangedError struct {
+	Changes []PriceChange
+}
+
+func (e *PriceChangedError) Error() string {
+	return "some prices have changed, please review them before ordering"
+}
+
+// SamePrice เทียบราคาที่ระดับสตางค์
+// WHY ไม่ใช้ == ? — ราคาเป็น float64: 19.99 ที่ผ่านการคำนวณมาอาจเป็น 19.990000000000002 ซึ่งไม่ใช่ราคาเปลี่ยน
+func SamePrice(a, b float64) bool {
+	return math.Round(a*100) == math.Round(b*100)
+}

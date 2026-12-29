@@ -60,3 +60,19 @@ type PaymentRes struct {
 	// QRImageURL คือ URL รูป QR PromptPay — ส่งตรงจาก Stripe next_action
 	QRImageURL   string `json:"qr_image_url,omitempty"`
 }
+
+// PriceChangedRes คือ body ของ 409 จาก POST /orders เมื่อราคาที่ลูกค้าเห็นไม่ตรงกับราคาปัจจุบัน
+// WHY มี code? — 409 มีได้หลายสาเหตุ หน้าเว็บต้องแยกออกโดยไม่ต้องเทียบข้อความใน error
+type PriceChangedRes struct {
+	Error string             `json:"error"`
+	Code  string             `json:"code"` // "PRICE_CHANGED" เสมอ
+	Items []PriceChangedItem `json:"items"`
+}
+
+type PriceChangedItem struct {
+	VariantID     uint    `json:"variant_id"`
+	ProductName   string  `json:"product_name"`
+	VariantName   string  `json:"variant_name"`
+	ExpectedPrice float64 `json:"expected_price"`
+	CurrentPrice  float64 `json:"current_price"`
+}
