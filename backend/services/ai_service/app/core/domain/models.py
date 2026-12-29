@@ -14,6 +14,8 @@ class ProductDocument:
     variants: list["VariantInfo"] = field(default_factory=list)
     is_active: bool = True
     is_deleted: bool = False
+    # เวลาของ event ล่าสุดที่แก้แต่ละช่อง เช่น {"is_active": "2026-12-23T10:00:00+07:00"} ใช้ปัด event เก่าที่มาซ้ำ
+    updated_at: dict[str, str] = field(default_factory=dict)
 
     def to_embedding_text(self) -> str:
         """Combine product info into a single text for embedding."""
@@ -39,9 +41,10 @@ class VariantInfo:
     sku: str
     name: str
     price: float
-    stock: int
+    stock: int | None  # None = ไม่รู้ (point เก่าที่ไม่ได้เก็บไว้) ต่างจาก 0 ที่แปลว่าหมด
     is_active: bool = True
     attributes: dict[str, str] = field(default_factory=dict)
+    updated_at: dict[str, str] = field(default_factory=dict)  # แบบเดียวกับของ ProductDocument
 
 
 @dataclass

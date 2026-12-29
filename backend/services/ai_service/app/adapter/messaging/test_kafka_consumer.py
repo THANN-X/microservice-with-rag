@@ -405,6 +405,95 @@ def test_sold_out_stock_is_saved_as_zero(loop, event_type):
     assert consumer.commits == [10]
 
 
+def at(second):
+    # รูปแบบเดียวกับ time.Time ของ Go: ทศนิยม 9 หลัก
+    return f"2026-12-23T10:00:{second:02d}.123456789+07:00"
+
+
+STOCK = "STOCK_UPDATED"
+PRICE = "PRODUCT_PRICE_CHANGED"
+ACTIVE = "PRODUCT_VARIANT_ACTIVE_CHANGED"
+ADDED = "PRODUCT_VARIANT_ADDED"
+
+
+@pytest.mark.parametrize(
+    "events, expected",
+    [
+        ([(STOCK, 1, {"new_stock": 3}), (STOCK, 2, {"new_stock": 0})], {"stock": 0}),
+        # ProductPriceChangedEvent ฝั่ง Go ไม่มี json tag คีย์จึงเป็นตัวใหญ่
+        ([(PRICE, 1, {"NewPrice": 150.0}), (PRICE, 2, {"NewPrice": 120.0})], {"price": 120.0}),
+        (
+            [(ACTIVE, 1, {"is_active": True}), (ACTIVE, 2, {"is_active": False})],
+            {"is_active": False},
+        ),
+        (
+            [
+                (ADDED, 1, {"name": "M", "price": 199.0, "stock": 5}),
+                (ACTIVE, 2, {"is_active": False}),
+                (STOCK, 3, {"new_stock": 0}),
+                (PRICE, 4, {"NewPrice": 120.0}),
+            ],
+            {"is_active": False, "stock": 0, "price": 120.0},
+        ),
+    ],
+    ids=["stock", "price", "active", "variant added"],
+)
+def test_event_delivered_twice_does_not_bring_back_the_old_value(loop, events, expected):
+    # outbox ส่งซ้ำได้: ส่งขึ้น Kafka แล้วแต่ MarkAsSent พัง รอบหน้าตัวแรกถูกส่งอีกครั้งตามหลังตัวใหม่
+    store = FakeVectorStore({42: product_42()})
+    bodies = []
+    for event_type, second, fields in events:
+        time_key = "OccurredAt" if event_type == PRICE else "occurred_at"
+        ids = {"product_id": 42, "variant_id": 7}
+        bodies.append((event_type, {**ids, **fields, time_key: at(second)}))
+    messages = [FakeMessage(10 + i, t, body) for i, (t, body) in enumerate([*bodies, bodies[0]])]
+
+    consumer, _ = run(loop, messages, store, FakeDLQ())
+
+    saved = store.products[42].variants[0]
+    assert {name: getattr(saved, name) for name in expected} == expected
+    assert consumer.commits == [m.offset() for m in messages]
+
+
+def test_product_closed_then_old_event_again_stays_closed(loop):
+    store = FakeVectorStore({42: product_42()})
+    opened = {"product_id": 42, "is_active": True, "occurred_at": at(1)}
+    closed = {"product_id": 42, "is_active": False, "occurred_at": at(2)}
+    messages = [
+        FakeMessage(10 + i, "PRODUCT_ACTIVE_CHANGED", body)
+        for i, body in enumerate([opened, closed, opened])
+    ]
+
+    run(loop, messages, store, FakeDLQ())
+
+    assert store.products[42].is_active is False
+
+
+def test_price_event_does_not_block_an_earlier_stock_event(loop):
+    # เวลาของแต่ละช่องแยกกัน ใช้ร่วมกันแล้ว stock ที่มาช้ากว่าราคาจะหาย
+    store = FakeVectorStore({42: product_42()})
+    ids = {"product_id": 42, "variant_id": 7}
+    messages = [
+        FakeMessage(10, PRICE, {**ids, "NewPrice": 120.0, "OccurredAt": at(5)}),
+        FakeMessage(11, STOCK, {**ids, "new_stock": 0, "occurred_at": at(4)}),
+    ]
+
+    run(loop, messages, store, FakeDLQ())
+
+    saved = store.products[42].variants[0]
+    assert (saved.price, saved.stock) == (120.0, 0)
+
+
+def test_unreadable_time_is_dead_lettered(loop):
+    store = FakeVectorStore({42: product_42()})
+    dlq = FakeDLQ()
+    body = {"product_id": 42, "variant_id": 7, "new_stock": 0, "occurred_at": "yesterday"}
+
+    run(loop, [FakeMessage(10, STOCK, body)], store, dlq)
+
+    assert isinstance(dlq.published[0][1], PermanentError)
+
+
 def test_retry_policy_backoff():
     policy = RetryPolicy()
     assert [policy.backoff(n) for n in range(1, 7)] == [0.5, 1.0, 2.0, 4.0, 5.0, 5.0]

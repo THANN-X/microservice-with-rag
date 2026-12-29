@@ -24,6 +24,14 @@ class VectorStorePort(ABC):
         ...
 
     @abstractmethod
+    async def get_products(self, product_ids: list[int]) -> list[ProductResult]:
+        """Current data of the given products, leaving out deleted and inactive ones.
+
+        Order is not guaranteed and relevance_score is 0, since nothing was searched.
+        """
+        ...
+
+    @abstractmethod
     async def ensure_collection(self) -> None:
         """Create the collection if it doesn't exist.
 

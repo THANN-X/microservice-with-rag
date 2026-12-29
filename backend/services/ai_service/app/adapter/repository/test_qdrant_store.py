@@ -43,14 +43,16 @@ def test_variant_fields_survive_round_trip():
                 stock=5,
                 is_active=False,
                 attributes={"size": "M"},
+                updated_at={"stock": "2026-12-23T10:00:00+07:00"},
             )
         ],
+        updated_at={"is_active": "2026-12-23T10:00:00+07:00"},
     )
 
     asyncio.run(store.upsert_product(product, [0.0]))
     got = asyncio.run(store.get_product(42))
 
-    assert got.variants == product.variants
+    assert got == product
 
 
 def test_point_written_before_variant_fields_defaults_to_active():
@@ -77,6 +79,17 @@ def test_get_product_raises_on_client_error():
 
     with pytest.raises(ConnectionError):
         asyncio.run(store.get_product(42))
+
+
+def test_unknown_stock_stays_unknown_after_round_trip():
+    # ถ้าอ่านเป็น 0 event ถัดไป (เช่นเปลี่ยนราคา) จะเขียน 0 กลับลงไป แล้ว AI บอกว่าหมดทั้งที่ไม่มีใครรู้
+    client = FakeQdrantClient()
+    client.points[42] = {"product_id": 42, "variants": [{"variant_id": 7, "price": 1.0}]}
+    store = QdrantVectorStore(client)
+
+    asyncio.run(store.upsert_product(asyncio.run(store.get_product(42)), [0.0]))
+
+    assert client.points[42]["variants"][0]["stock"] is None
 
 
 # --- ensure_collection กับ Qdrant ในหน่วยความจำ ---

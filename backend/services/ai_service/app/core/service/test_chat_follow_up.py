@@ -80,6 +80,10 @@ class FakeStore:
     async def search(self, query_embedding, **kwargs):
         return [replace(p) for p in self.hits.get(query_embedding, [])]
 
+    async def get_products(self, product_ids):
+        known = {p.product_id: p for hits in self.hits.values() for p in hits}
+        return [replace(known[i]) for i in product_ids if i in known]
+
 
 class Chat:
     def __init__(self, monkeypatch):
