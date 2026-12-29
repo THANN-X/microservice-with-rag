@@ -81,7 +81,7 @@ func main() {
 	// What: สร้าง Handler instances — ชั้น HTTP Adapter รับ/ส่ง request
 	userHandler := http.NewUserHandler(userService)
 	adminHandler := http.NewAdminHandler(adminService)
-	authHandler := http.NewAuthHandler(userService, adminService, authservice)
+	authHandler := http.NewAuthHandler(userService, adminService, authservice, cfg.CookieSecure)
 
 	// What: สร้าง JWT middleware สำหรับตรวจสอบ access token ใน header
 	// Why:  BFF ทำ JWT validation แล้ว — service แค่อ่าน X-User-ID/X-Role จาก headers
@@ -95,6 +95,7 @@ func main() {
 
 	// What: สร้าง Fiber app instance
 	app := fiber.New(health.ServerConfig(fiber.Config{}))
+	app.Use(health.Recover("auth")) // ต้องเป็นตัวแรก: panic ใน handler → 500 แทน service ดับ
 
 	// What: /healthz + /readyz สำหรับ docker healthcheck — ต้องมาก่อน route ที่มี guard
 	checker := health.New("auth").Add("postgres", health.SQL(sqlDB))

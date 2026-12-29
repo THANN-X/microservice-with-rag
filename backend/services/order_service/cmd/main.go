@@ -137,13 +137,14 @@ func main() {
 
 	// ─── Fiber HTTP Server ────────────────────────────────────────────────────
 	app := fiber.New(health.ServerConfig(fiber.Config{
-		// WHY ErrorHandler? → centralize panic recovery + structured error response
+		// WHY ErrorHandler? → structured error response (panic ถูกดักโดย health.Recover ข้างล่าง ไม่ใช่ตรงนี้)
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 				"error": "internal server error",
 			})
 		},
 	}))
+	app.Use(health.Recover("order")) // ต้องเป็นตัวแรก: panic ใน handler → 500 แทน service ดับ
 
 	// ─── Health ───────────────────────────────────────────────────────────────
 	// WHY ก่อน Routes? → /healthz, /readyz ต้องไม่โดน InternalAuth

@@ -127,3 +127,27 @@ func TestRefundWorker_NoChargeID_DoesNotCallGateway(t *testing.T) {
 		t.Errorf("calls %v status %s, want no call and the payment left for a person to check", g.calls, r.payments[0].Status)
 	}
 }
+
+type panicRefundGateway struct {
+	*fakeRefundGateway
+	panicOn string
+}
+
+func (g *panicRefundGateway) Refund(ctx context.Context, chargeID string, amount float64) error {
+	if chargeID == g.panicOn {
+		panic("nil response from gateway")
+	}
+	return g.fakeRefundGateway.Refund(ctx, chargeID, amount)
+}
+
+// รายการแรก panic → รายการถัดไปต้องยังได้คืนเงินในรอบเดียวกัน และรายการแรกยังค้างไว้ให้ลองใหม่
+func TestRefundWorker_PanicDoesNotBlockOthers(t *testing.T) {
+	r := &fakeRefundRepo{payments: []*domain.Payment{refundPendingPayment("a"), refundPendingPayment("b")}}
+	g := &panicRefundGateway{fakeRefundGateway: &fakeRefundGateway{}, panicOn: "pi_a"}
+
+	NewRefundWorker(r, g, time.Minute).refundPending(context.Background())
+
+	if r.payments[0].Status != domain.PaymentStatusRefundPending || r.payments[1].Status != domain.PaymentStatusRefunded {
+		t.Errorf("statuses = %s, %s; want REFUND_PENDING, REFUNDED", r.payments[0].Status, r.payments[1].Status)
+	}
+}

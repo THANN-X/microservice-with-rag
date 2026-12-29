@@ -42,6 +42,10 @@ services:
     logging: *default-logging
 
   auth-service-app:
+    environment:
+      # refresh_token cookie ส่งเฉพาะบน HTTPS → ดักอ่านกลางทางไม่ได้แม้ผู้ใช้เผลอเปิด http://
+      # WHY เขียนตายตัว ไม่อ่านจาก .env? .env ที่ copy มาจากเครื่อง dev จะได้ปิดค่านี้ไม่ได้
+      - COOKIE_SECURE=true
     logging: *default-logging
 
   product-service-app:

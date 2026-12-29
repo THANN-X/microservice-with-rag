@@ -97,7 +97,7 @@ func (h *ConsumerGroupHandler) process(ctx context.Context, msg *sarama.Consumer
 	logs.Error(fmt.Sprintf("%s: giving up after %d attempt(s), sending to %s topic=%s partition=%d offset=%d: %v",
 		h.name, attempts, DeadLetterTopic(msg.Topic), msg.Topic, msg.Partition, msg.Offset, err))
 
-	if dlqErr := h.dlq.Publish(ctx, h.name, msg, err, attempts); dlqErr != nil {
+	if dlqErr := logs.Protect(h.name+": publish dlq", func() error { return h.dlq.Publish(ctx, h.name, msg, err, attempts) }); dlqErr != nil {
 		return fmt.Errorf("%s: publish to %s failed (topic=%s partition=%d offset=%d, original error: %v): %w",
 			h.name, DeadLetterTopic(msg.Topic), msg.Topic, msg.Partition, msg.Offset, err, dlqErr)
 	}
@@ -105,7 +105,17 @@ func (h *ConsumerGroupHandler) process(ctx context.Context, msg *sarama.Consumer
 }
 
 // handle เรียก handler 1 ครั้ง ภายใต้ AttemptTimeout ของ policy
+//
+// WHY ดัก panic ตรงนี้? sarama ไม่ดักให้ → message เดียวที่ทำ handler panic จะปิดทั้ง service
+//
+//	พอ container ขึ้นใหม่ก็ได้ message เดิม (ยังไม่ mark) → ดับวนไม่จบ และ message ที่ต่อคิวอยู่ไม่ถูกทำเลย
+//	เปลี่ยนเป็น error → retry แล้วเข้า DLQ เหมือน error อื่น partition เดินต่อได้
 func (h *ConsumerGroupHandler) handle(ctx context.Context, msg *sarama.ConsumerMessage) error {
+	name := fmt.Sprintf("%s: handle topic=%s partition=%d offset=%d", h.name, msg.Topic, msg.Partition, msg.Offset)
+	return logs.Protect(name, func() error { return h.handleOnce(ctx, msg) })
+}
+
+func (h *ConsumerGroupHandler) handleOnce(ctx context.Context, msg *sarama.ConsumerMessage) error {
 	if h.policy.AttemptTimeout <= 0 {
 		return h.handler.Handle(ctx, msg)
 	}

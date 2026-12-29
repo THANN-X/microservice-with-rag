@@ -52,6 +52,8 @@ func (w *RefundWorker) Start(ctx context.Context) {
 }
 
 func (w *RefundWorker) refundPending(ctx context.Context) {
+	defer logs.Recover("refund worker") // พังรอบนี้ → รอบหน้ายังทำต่อ
+
 	payments, err := w.paymentRepo.FindRefundPending(ctx)
 	if err != nil {
 		logs.Error("Failed to fetch payments waiting for a refund: " + err.Error())
@@ -63,7 +65,8 @@ func (w *RefundWorker) refundPending(ctx context.Context) {
 			return
 		}
 		// WHY ไม่หยุดเมื่อพังตัวเดียว? — แต่ละก้อนไม่เกี่ยวกัน ตัวที่คืนไม่ได้ต้องไม่ขวางตัวอื่น
-		if err := w.refund(ctx, p); err != nil {
+		// ดัก panic ทีละรายการ → ตัวที่พังไม่ทำให้ service ดับ และไม่บังตัวที่ต่อคิวอยู่
+		if err := logs.Protect("refund worker", func() error { return w.refund(ctx, p) }); err != nil {
 			// UpdatedAt = เวลาที่จดว่าต้องคืนเงิน (ล้มแล้วเราไม่แตะ row นี้ อายุจึงนับถูก)
 			age := time.Since(p.UpdatedAt).Round(time.Second)
 			msg := fmt.Sprintf("Refund for order %s (charge %s) still pending after %s, will retry: %v", p.OrderID, p.GatewayChargeID, age, err)

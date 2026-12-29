@@ -149,6 +149,7 @@ func main() {
 	log.Printf("JWT_SECRET fingerprint: %s (must match auth-service)", jwtService.SecretFingerprint())
 
 	app := fiber.New(health.ServerConfig(fiber.Config{}))
+	app.Use(health.Recover("bff")) // ต้องเป็นตัวแรก: panic ใน handler → 500 แทน service ดับ
 
 	// What: /healthz + /readyz — ลงทะเบียนก่อน CORS / rate limiter / GatewayAuth
 	// Why:  ไม่งั้น docker healthcheck โดน 401 และถูกนับเป็น request ใน rate limit

@@ -263,7 +263,7 @@ func (s *authService) RefreshToken(ctx context.Context, refreshToken string) (*d
 func (s *authService) GoogleLoginUser(ctx context.Context, idToken, ipAddress, deviceInfo string) (*dto.LoginResponse, error) {
 	// What: ตรวจสอบ signature, exp, aud ด้วย library — caches JWKS อัตโนมัติ
 	// Why:  ถ้า googleClientID ว่าง ("") library จะ skip aud check
-	//       ควรตั้ง GOOGLE_CLIENT_ID เสมอเพื่อ security สูงสุด
+	//       → config.LoadConfig บังคับให้ตั้ง GOOGLE_CLIENT_ID ไม่งั้น service ไม่ start
 	payload, err := idtoken.Validate(ctx, idToken, s.googleClientID)
 	if err != nil {
 		logs.Error(err)

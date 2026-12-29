@@ -32,6 +32,12 @@ services:
       - "127.0.0.1:6333:6333"
       - "127.0.0.1:6334:6334"
 
+  auth-service-app:
+    environment:
+      # dev เปิดผ่าน http → ถ้าเป็น true บาง browser (เช่น Safari) และการเข้าผ่าน http://<ip เครื่อง> จะทิ้ง cookie
+      #     ผลคือ login ได้แต่ refresh หน้าแล้วหลุด / prod ไม่โหลดไฟล์นี้ จึงได้ค่าใน prod.yml แทน
+      - COOKIE_SECURE=false
+
   # สองตัวนี้ไม่ผูก 127.0.0.1 เหมือนข้างบน เพราะเป็นส่วนที่ตั้งใจให้ผู้ใช้เข้า (BFF ตรวจ JWT เอง) ส่วน prod ผูกไว้ ดู prod.yml
   bff-service-app:
     ports:

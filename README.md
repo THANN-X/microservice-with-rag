@@ -440,6 +440,7 @@ MONGO_PASSWORD=your_mongo_password
 
 # --- Auth ---
 JWT_SECRET=your_jwt_secret
+# required: same value as NEXT_PUBLIC_GOOGLE_CLIENT_ID, auth-service refuses to start without it
 GOOGLE_CLIENT_ID=your_google_client_id
 # sent as the X-Admin-Secret header on POST /api/auth/admin/register
 ADMIN_SECRET_KEY=your_admin_secret_key

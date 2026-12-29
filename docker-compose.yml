@@ -141,7 +141,7 @@ services:
       - DB_NAME_AUTH=auth_db
       - DB_USER_AUTH=${APP_DB_USER}
       - DB_PASSWORD_AUTH=${APP_DB_PASSWORD:?APP_DB_PASSWORD is required, set it in .env}
-      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID is required, set it in .env}
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required, set it in .env}
       - ADMIN_SECRET_KEY=${ADMIN_SECRET_KEY:?ADMIN_SECRET_KEY is required, set it in .env}
     healthcheck: *go-healthcheck

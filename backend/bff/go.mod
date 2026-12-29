@@ -33,7 +33,7 @@ require (
 	golang.org/x/text v0.33.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260120221211-b8f7ae30c516 // indirect
 	health v0.0.0
-	logs v0.0.0 // indirect
+	logs v0.0.0
 )
 
 replace jwtutils => ../pkg/utils/jwtutils

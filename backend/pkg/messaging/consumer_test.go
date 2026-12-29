@@ -206,3 +206,43 @@ func TestBuildDeadLetterMessage_KeepsOriginalHeadersAndKey(t *testing.T) {
 		t.Error("nil key became non-nil encoder, would pin every DLQ message to one partition")
 	}
 }
+
+type panicHandler struct{ calls int }
+
+func (p *panicHandler) Handle(context.Context, *sarama.ConsumerMessage) error {
+	p.calls++
+	var items []int
+	_ = items[3] // index out of range
+	return nil
+}
+
+// message ที่ทำ handler panic ต้องเดินทางเดียวกับ error อื่น: retry ครบแล้วเข้า DLQ ไม่ใช่ปิดทั้ง service
+func TestProcess_PanicGoesToDLQ(t *testing.T) {
+	h := &panicHandler{}
+	dlq := &fakeDLQ{}
+	c, _ := newTestHandler(h, dlq)
+
+	if err := c.process(context.Background(), testMessage()); err != nil {
+		t.Fatalf("process() = %v, want nil (message is in the DLQ, so it can be marked)", err)
+	}
+	if want := DefaultRetryPolicy().MaxAttempts; h.calls != want || dlq.calls != 1 {
+		t.Errorf("handler calls=%d dlq calls=%d, want %d and 1", h.calls, dlq.calls, want)
+	}
+	if dlq.cause == nil {
+		t.Error("DLQ must record why the message failed")
+	}
+}
+
+type panicDLQ struct{}
+
+func (panicDLQ) Publish(context.Context, string, *sarama.ConsumerMessage, error, int) error {
+	panic("producer closed")
+}
+
+// เขียน DLQ แล้ว panic = ยังไม่ได้เก็บ message ไว้ที่ไหน → ต้องคืน error เพื่อไม่ให้ถูก mark
+func TestProcess_DLQPanicKeepsMessage(t *testing.T) {
+	c, _ := newTestHandler(&panicHandler{}, panicDLQ{})
+	if err := c.process(context.Background(), testMessage()); err == nil {
+		t.Fatal("process() = nil, want an error so the message is not marked")
+	}
+}

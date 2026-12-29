@@ -87,7 +87,7 @@ func (c *Checker) run(parent context.Context) (map[string]string, bool) {
 			ctx, cancel := context.WithTimeout(parent, checkTimeout)
 			defer cancel()
 
-			err := check(ctx)
+			err := logs.Protect(c.service+": readiness check "+name, func() error { return check(ctx) })
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {

@@ -125,6 +125,7 @@ func main() {
 
 	// Setup HTTP Handler & Routes
 	app := fiber.New(health.ServerConfig(fiber.Config{}))
+	app.Use(health.Recover("product")) // ต้องเป็นตัวแรก: panic ใน handler → 500 แทน service ดับ
 
 	// Health: ต้องลงทะเบียนก่อน route ที่มี InternalAuth
 	sqlDB, err := db.DB()

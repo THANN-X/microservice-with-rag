@@ -57,7 +57,7 @@ func runConsumerGroup(ctx context.Context, name string, group sarama.ConsumerGro
 	sleep func(ctx context.Context, d time.Duration) error) {
 	wait := consumeRetryInitial
 	for {
-		err := group.Consume(ctx, topics, handler)
+		err := logs.Protect(name+": kafka consume", func() error { return group.Consume(ctx, topics, handler) })
 		if ctx.Err() != nil {
 			return // shutdown
 		}

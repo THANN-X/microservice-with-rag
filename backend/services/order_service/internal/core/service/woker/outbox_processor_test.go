@@ -200,3 +200,20 @@ func TestIsPermanentSendError(t *testing.T) {
 		}
 	}
 }
+
+type panicProducer struct{ fakeProducer }
+
+func (p *panicProducer) Send(string, string, []byte, map[string]string) error { panic("boom") }
+
+// panic ต้องไม่ปิด service และไม่นับเป็นความผิดของ message (ไม่งั้นโดน mark FAILED ทั้งที่ข้อมูลปกติ)
+func TestSafeBatch_PanicPausesWithoutCountingRetry(t *testing.T) {
+	repo := &fakeOutboxRepo{pending: []*domain.OutboxEvent{event("123-created", "order-123", 0)}}
+	p := NewOutboxProcessor(repo, &panicProducer{})
+
+	if pause := p.safeBatch(context.Background()); !pause {
+		t.Error("safeBatch() = false, want true (pause and retry later)")
+	}
+	if len(repo.sent)+len(repo.incremented)+len(repo.failed) != 0 {
+		t.Errorf("sent=%v incremented=%v failed=%v, want the message untouched", repo.sent, repo.incremented, repo.failed)
+	}
+}
