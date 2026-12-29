@@ -1,11 +1,13 @@
-"""QdrantVectorStore.get_product / upsert_product กับ client ปลอม"""
+"""QdrantVectorStore กับ client ปลอม และกับ Qdrant ในหน่วยความจำ"""
 
 import asyncio
 from types import SimpleNamespace
 
 import pytest
+from qdrant_client import AsyncQdrantClient
 
-from app.adapter.repository.qdrant_store import QdrantVectorStore
+from app.adapter.repository.qdrant_store import CollectionDimensionError, QdrantVectorStore
+from app.config import settings
 from app.core.domain.models import ProductDocument, VariantInfo
 
 
@@ -41,14 +43,16 @@ def test_variant_fields_survive_round_trip():
                 stock=5,
                 is_active=False,
                 attributes={"size": "M"},
+                updated_at={"stock": "2026-12-23T10:00:00+07:00"},
             )
         ],
+        updated_at={"is_active": "2026-12-23T10:00:00+07:00"},
     )
 
     asyncio.run(store.upsert_product(product, [0.0]))
     got = asyncio.run(store.get_product(42))
 
-    assert got.variants == product.variants
+    assert got == product
 
 
 def test_point_written_before_variant_fields_defaults_to_active():
@@ -75,3 +79,70 @@ def test_get_product_raises_on_client_error():
 
     with pytest.raises(ConnectionError):
         asyncio.run(store.get_product(42))
+
+
+def test_unknown_stock_stays_unknown_after_round_trip():
+    # ถ้าอ่านเป็น 0 event ถัดไป (เช่นเปลี่ยนราคา) จะเขียน 0 กลับลงไป แล้ว AI บอกว่าหมดทั้งที่ไม่มีใครรู้
+    client = FakeQdrantClient()
+    client.points[42] = {"product_id": 42, "variants": [{"variant_id": 7, "price": 1.0}]}
+    store = QdrantVectorStore(client)
+
+    asyncio.run(store.upsert_product(asyncio.run(store.get_product(42)), [0.0]))
+
+    assert client.points[42]["variants"][0]["stock"] is None
+
+
+# --- ensure_collection กับ Qdrant ในหน่วยความจำ ---
+
+
+@pytest.fixture
+def indexed(monkeypatch):
+    """collection 3 มิติที่มีสินค้าอยู่แล้วหนึ่งชิ้น"""
+    monkeypatch.setattr(settings, "EMBEDDING_DIM", 3)
+    client = AsyncQdrantClient(":memory:")
+    store = QdrantVectorStore(client)
+    asyncio.run(store.ensure_collection())
+    product = ProductDocument(product_id=42, name="เสื้อยืด", description="cotton")
+    asyncio.run(store.upsert_product(product, [1.0, 0.0, 0.0]))
+    return client, store
+
+
+def stored_products(client):
+    return asyncio.run(client.count(settings.QDRANT_COLLECTION)).count
+
+
+def test_changed_dimension_keeps_the_data_and_stops(indexed, monkeypatch):
+    client, store = indexed
+    monkeypatch.setattr(settings, "EMBEDDING_DIM", 4)
+
+    error = None
+    try:
+        asyncio.run(store.ensure_collection())
+    except Exception as e:
+        error = e
+
+    assert stored_products(client) == 1
+    assert isinstance(error, CollectionDimensionError)
+    # ข้อความต้องพอให้แก้ได้เลย: collection ไหน ขนาดเท่าไหร่ ต้องตั้งค่าตัวไหน
+    for part in (settings.QDRANT_COLLECTION, "3", "EMBEDDING_DIM=4", "QDRANT_COLLECTION"):
+        assert part in str(error)
+
+
+def test_same_dimension_keeps_the_data(indexed):
+    client, store = indexed
+
+    asyncio.run(store.ensure_collection())
+
+    assert stored_products(client) == 1
+
+
+def test_unreadable_collection_stops_instead_of_starting_unchecked(indexed, monkeypatch):
+    client, store = indexed
+
+    async def fail(name):
+        raise ConnectionError("qdrant down")
+
+    monkeypatch.setattr(client, "get_collection", fail)
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(store.ensure_collection())

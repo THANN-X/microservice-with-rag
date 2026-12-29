@@ -19,6 +19,19 @@ from app.core.port.vector_store_port import VectorStorePort
 logger = logging.getLogger(__name__)
 
 
+class CollectionDimensionError(RuntimeError):
+    """ขนาดเวกเตอร์ของ collection ที่มีอยู่ไม่ตรงกับ EMBEDDING_DIM"""
+
+    def __init__(self, collection: str, current: int, expected: int):
+        super().__init__(
+            f"Qdrant collection '{collection}' holds {current}-dimension vectors "
+            f"but EMBEDDING_DIM={expected}. Nothing was deleted. "
+            f"Either set EMBEDDING_DIM={current} (with the EMBEDDING_MODEL that built it), "
+            "or, to switch models, set QDRANT_COLLECTION to a new name and re-index the products "
+            "into it: Kafka will not send old product events again."
+        )
+
+
 class QdrantVectorStore(VectorStorePort):
     def __init__(self, client: AsyncQdrantClient):
         self._client = client
@@ -29,31 +42,25 @@ class QdrantVectorStore(VectorStorePort):
         names = [c.name for c in collections.collections]
 
         if self._collection in names:
-            try:
-                info = await self._client.get_collection(self._collection)
-                if hasattr(info.config.params.vectors, "size"):
-                    current_dim = info.config.params.vectors.size
-                    if current_dim != settings.EMBEDDING_DIM:
-                        logger.warning(
-                            "Dimension mismatch for collection %s: expected %d, got %d. Deleting collection...",
-                            self._collection,
-                            settings.EMBEDDING_DIM,
-                            current_dim,
-                        )
-                        await self._client.delete_collection(self._collection)
-                        names.remove(self._collection)
-            except Exception as e:
-                logger.error("Error checking collection dimension: %s", e)
+            # WHY โยน error แทนการลบแล้วสร้างใหม่? Kafka commit offset ไปแล้ว ไม่ส่ง event เก่ามาเติมให้
+            #     ตั้งค่าผิดครั้งเดียวสินค้าทั้งร้านจะหายจากแชท
+            # WHY ไม่ครอบ try? อ่านขนาดไม่ได้ก็ไม่รู้ว่าใช้ได้ไหม ให้ start ไม่ขึ้นแล้ว restart ลองใหม่ดีกว่า
+            info = await self._client.get_collection(self._collection)
+            current_dim = getattr(info.config.params.vectors, "size", None)
+            if current_dim is not None and current_dim != settings.EMBEDDING_DIM:
+                raise CollectionDimensionError(
+                    self._collection, current_dim, settings.EMBEDDING_DIM
+                )
+            return
 
-        if self._collection not in names:
-            await self._client.create_collection(
-                collection_name=self._collection,
-                vectors_config=VectorParams(
-                    size=settings.EMBEDDING_DIM,
-                    distance=Distance.COSINE,
-                ),
-            )
-            logger.info("Created Qdrant collection: %s", self._collection)
+        await self._client.create_collection(
+            collection_name=self._collection,
+            vectors_config=VectorParams(
+                size=settings.EMBEDDING_DIM,
+                distance=Distance.COSINE,
+            ),
+        )
+        logger.info("Created Qdrant collection: %s", self._collection)
 
     async def upsert_product(self, product: ProductDocument, embedding: list[float]) -> None:
         payload = {
@@ -73,10 +80,12 @@ class QdrantVectorStore(VectorStorePort):
                     "stock": v.stock,
                     "is_active": v.is_active,
                     "attributes": v.attributes,
+                    "updated_at": v.updated_at,
                 }
                 for v in product.variants
             ],
             "is_active": product.is_active,
+            "updated_at": product.updated_at,
         }
         point = PointStruct(
             id=product.product_id,
@@ -108,20 +117,29 @@ class QdrantVectorStore(VectorStorePort):
             with_payload=True,
         )
 
-        products: list[ProductResult] = []
-        for point in results.points:
-            payload = point.payload or {}
-            products.append(
-                ProductResult(
-                    product_id=payload.get("product_id", 0),
-                    name=payload.get("name", ""),
-                    description=payload.get("description", ""),
-                    min_price=payload.get("min_price", 0.0),
-                    relevance_score=point.score,
-                    variants=payload.get("variants", []),
-                )
-            )
-        return products
+        return [self._to_result(point.payload or {}, point.score) for point in results.points]
+
+    async def get_products(self, product_ids: list[int]) -> list[ProductResult]:
+        records = await self._client.retrieve(
+            collection_name=self._collection,
+            ids=product_ids,
+            with_payload=True,
+            with_vectors=False,
+        )
+        payloads = [record.payload or {} for record in records]
+        # เงื่อนไขเดียวกับ query_filter ของ search
+        return [self._to_result(p, 0.0) for p in payloads if p.get("is_active") is True]
+
+    @staticmethod
+    def _to_result(payload: dict, score: float) -> ProductResult:
+        return ProductResult(
+            product_id=payload.get("product_id", 0),
+            name=payload.get("name", ""),
+            description=payload.get("description", ""),
+            min_price=payload.get("min_price", 0.0),
+            relevance_score=score,
+            variants=payload.get("variants", []),
+        )
 
     async def get_product(self, product_id: int) -> ProductDocument | None:
         """คืน None เฉพาะเมื่อไม่มีสินค้านี้ใน collection จริงๆ — error อื่นโยนออกไปให้ผู้เรียกตัดสินใจ
@@ -147,10 +165,12 @@ class QdrantVectorStore(VectorStorePort):
                     sku=v.get("sku", ""),
                     name=v.get("name", ""),
                     price=v.get("price", 0.0),
-                    stock=v.get("stock", 0),
+                    # ไม่มีคีย์ = ไม่รู้ ห้ามเดาเป็น 0 เพราะ event ถัดไปจะเขียน 0 กลับลงไปเป็น "ของหมด"
+                    stock=v.get("stock"),
                     # point ที่เขียนก่อนมี field นี้ไม่มีคีย์ → ถือว่า active ตามค่า default ของ VariantInfo
                     is_active=v.get("is_active", True),
                     attributes=v.get("attributes", {}),
+                    updated_at=v.get("updated_at") or {},
                 )
             )
 
@@ -161,4 +181,5 @@ class QdrantVectorStore(VectorStorePort):
             categories=payload.get("categories", []),
             variants=variants,
             is_active=payload.get("is_active", True),
+            updated_at=payload.get("updated_at") or {},
         )

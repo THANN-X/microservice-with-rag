@@ -5,7 +5,7 @@ import logging
 import re
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import AsyncGenerator, AsyncIterator, TypeVar
 
 from google.api_core.exceptions import ResourceExhausted
@@ -31,6 +31,7 @@ SYSTEM_TEMPLATE = (
     "คุณเป็นผู้ช่วย AI ของร้านค้าออนไลน์ 'อนันตา' "
     "ตอบคำถามเกี่ยวกับสินค้าโดยอ้างอิงจากข้อมูลสินค้าที่ให้มาเท่านั้น "
     "ถ้าไม่มีข้อมูลสินค้าที่เกี่ยวข้อง หรือสินค้าที่ให้มาไม่ตรงกับที่ผู้ใช้ต้องการเลย ให้บอกอย่างสุภาพว่าไม่พบสินค้า และ **ห้าม** เสนอชื่อสินค้าที่ไม่เกี่ยวข้องเด็ดขาด "
+    "ตัวเลือกที่กำกับว่าสินค้าหมด ให้บอกผู้ใช้ตามจริงว่าหมด และ **ห้าม** แนะนำให้ซื้อ "
     "ตอบเป็นภาษาไทย สุภาพ กระชับ และเป็นมิตร\n\n"
     "--- ข้อมูลสินค้าจากระบบ ---\n{context}"
 )
@@ -323,7 +324,7 @@ class ChatService:
         try:
             products: list[ProductResult] = await self._retrieve(request.message, search_query)
             if keep_previous:
-                products = self._with_previous(products, session.last_products)
+                products = await self._with_previous(products, session.last_products)
             context = self._build_context(products)
         except Exception:
             logger.exception("Error retrieving products")
@@ -460,10 +461,25 @@ class ChatService:
         for query, hits in zip(queries, ranked_lists):
             logger.info("Retrieved %d for %r: %s", len(hits), query, self._format_hits(hits))
 
+        ranked_lists = [self._drop_inactive(hits) for hits in ranked_lists]
         products = self._merge_ranked(ranked_lists, settings.RAG_TOP_K)
         if len(ranked_lists) > 1:
             logger.info("Merged context: %s", self._format_hits(products))
         return products
+
+    @staticmethod
+    def _drop_inactive(products: list[ProductResult]) -> list[ProductResult]:
+        """ตัดตัวเลือกที่ปิดขายออก สินค้าที่ปิดครบทุกตัวเลือกก็ตัดทั้งชิ้น การ์ดสินค้าจึงไม่ขึ้นด้วย
+
+        ไม่มีคีย์ is_active (point ที่เขียนก่อนมีช่องนี้) ถือว่ายังขาย เหมือน get_product ของ vector store
+        เพราะ variant ทุกตัวเริ่มต้นแบบเปิดขาย ถ้าเดาว่าปิด สินค้าเก่าทั้งหมดจะหายจากแชท
+        """
+        kept = []
+        for p in products:
+            active = [v for v in p.variants or [] if v.get("is_active") is not False]
+            if active or not p.variants:
+                kept.append(replace(p, variants=active))
+        return kept
 
     @staticmethod
     def _merge_ranked(ranked_lists: list[list[ProductResult]], limit: int) -> list[ProductResult]:
@@ -488,20 +504,24 @@ class ChatService:
                     seen.relevance_score = p.relevance_score
         return order[:limit]
 
-    @staticmethod
-    def _with_previous(
-        products: list[ProductResult], previous: list[ProductResult]
+    async def _with_previous(
+        self, products: list[ProductResult], previous: list[ProductResult]
     ) -> list[ProductResult]:
         """ต่อท้ายด้วยสินค้าที่เพิ่งแนะนำไปในเทิร์นก่อน สำหรับคำถามอย่าง "รุ่นไหนถูกที่สุด"
 
         ผลค้นหาอย่างเดียวไม่พอ เพราะคำถามดิบที่ไม่มีชื่อสินค้าดึงของหมวดอื่นมาแย่งที่ไปเกือบครึ่ง
         รุ่นที่ถูกที่สุดจึงอาจตกไป และถ้าตัวเขียนคำถามใหม่ทำหัวข้อหาย ก็จะไม่เหลือสินค้าที่คุยกันอยู่เลย
-        ตัวที่ค้นเจอซ้ำใช้ข้อมูลจากผลค้นหา เพราะราคาใหม่กว่าของที่จำไว้
+        ตัวที่ค้นไม่เจอซ้ำต้องอ่านใหม่ เพราะที่จำไว้เป็นข้อมูลของเทิร์นก่อน ระหว่างนั้นอาจปิดขายหรือหมดไปแล้ว
+        (ของที่ปิดขายไม่อยู่ในผลค้นหาแน่ๆ ถ้าใช้ที่จำไว้เลย มันจะกลับมาทุกครั้ง)
         """
         found = {p.product_id for p in products}
-        carried = [p for p in previous if p.product_id not in found][: settings.RAG_TOP_K]
-        if carried:
-            logger.info("Carried over from previous turn: %s", ChatService._format_hits(carried))
+        ids = [p.product_id for p in previous if p.product_id not in found][: settings.RAG_TOP_K]
+        if not ids:
+            return products
+
+        current = self._drop_inactive(await self._vector_store.get_products(ids))
+        carried = sorted(current, key=lambda p: ids.index(p.product_id))
+        logger.info("Carried over from previous turn: %s", self._format_hits(carried))
         return products + carried
 
     @staticmethod
@@ -561,8 +581,16 @@ class ChatService:
         for i, p in enumerate(products, 1):
             # payload จาก Qdrant อาจมีคีย์อยู่แต่ค่าเป็น None (point ที่เขียนด้วยสคีมาเก่าหรือเครื่องมืออื่น)
             # ซึ่ง .get(k, default) ไม่ช่วย และ f"{None:.2f}" จะโยน TypeError ทำให้ทั้งเทิร์นตาย
-            min_price = p.min_price or 0.0
-            product_info = f"{i}. {p.name} — {p.description} (ราคาเริ่มต้น {min_price:.2f} บาท)"
+            # stock ที่ไม่มีหรือเป็น None คือไม่รู้ จึงไม่บอกว่าหมด
+            in_stock = [v for v in p.variants or [] if v.get("stock") is None or v["stock"] > 0]
+            if p.variants and not in_stock:
+                availability = "สินค้าหมดทุกตัวเลือก"
+            else:
+                # คิดจากตัวเลือกที่ซื้อได้ ไม่ใช้ p.min_price เพราะค่านั้นรวมตัวที่หมดและปิดขายไว้ด้วย
+                prices = [v["price"] for v in in_stock if (v.get("price") or 0) > 0]
+                start = min(prices, default=0.0) if p.variants else p.min_price or 0.0
+                availability = f"ราคาเริ่มต้น {start:.2f} บาท"
+            product_info = f"{i}. {p.name} — {p.description} ({availability})"
 
             # Format variants if available
             if p.variants:
@@ -572,7 +600,8 @@ class ChatService:
                     v_price = v.get("price") or 0.0
                     v_attrs = v.get("attributes") or {}
                     attr_str = ", ".join(f"{k}: {val}" for k, val in v_attrs.items())
-                    variant_info = f"    - ตัวเลือก: {v_name} (ราคา {v_price:.2f} บาท)"
+                    sold_out = "" if v in in_stock else ", สินค้าหมด"
+                    variant_info = f"    - ตัวเลือก: {v_name} (ราคา {v_price:.2f} บาท{sold_out})"
                     if attr_str:
                         variant_info += f" [{attr_str}]"
                     variant_lines.append(variant_info)

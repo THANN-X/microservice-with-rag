@@ -6,6 +6,7 @@ import json
 import logging
 import threading
 from collections.abc import Callable
+from datetime import datetime
 
 from confluent_kafka import Consumer, KafkaError, KafkaException, TopicPartition
 
@@ -272,6 +273,36 @@ class ProductEventConsumer:
             f"{event}: variant {variant_id} not found on product {product.product_id}"
         )
 
+    @staticmethod
+    def _occurred_at(body: dict) -> datetime | None:
+        raw = body.get("occurred_at") or body.get("OccurredAt")
+        if not raw:
+            return None
+        try:
+            return datetime.fromisoformat(raw)
+        except (TypeError, ValueError) as e:
+            raise PermanentError(f"invalid occurred_at: {raw!r}") from e
+
+    @staticmethod
+    def _set_if_newer(
+        target: ProductDocument | VariantInfo, name: str, value, occurred_at: datetime | None
+    ) -> bool:
+        """แก้ช่องเดียว เว้นแต่ช่องนั้นเคยรับ event ที่ใหม่กว่านี้ไปแล้ว คืน False ถ้าไม่ได้แก้
+
+        WHY ลำดับใน Kafka ไม่พอ? outbox ของ product_service ส่งซ้ำได้: ส่ง stock=3 แล้ว MarkAsSent พัง
+            → ส่ง stock=0 → รอบหน้าส่ง stock=3 อีกครั้ง → AI บอกว่ามีของทั้งที่หมดแล้ว
+        WHY เวลาแยกแต่ละช่อง? เหมือน catalog_service: event ราคาที่ใหม่กว่าต้องไม่ทำให้ event stock ถูกทิ้ง
+        NOTE: point เก่าที่ยังไม่มีเวลา และ event ที่ไม่มีเวลา ถือว่ารับได้ตามเดิม
+        """
+        last = target.updated_at.get(name)
+        if occurred_at and last and occurred_at < datetime.fromisoformat(last):
+            logger.info("Skipping stale %s from %s (already at %s)", name, occurred_at, last)
+            return False
+        setattr(target, name, value)
+        if occurred_at:
+            target.updated_at[name] = occurred_at.isoformat()
+        return True
+
     def _handle_product_created(self, body: dict) -> None:
         self._handle_product_upsert(body)
 
@@ -311,23 +342,20 @@ class ProductEventConsumer:
             if isinstance(attr, dict) and "key" in attr:
                 attrs[attr["key"]] = attr.get("value", "")
 
-        variant = VariantInfo(
-            variant_id=variant_id,
-            sku=body.get("sku") or body.get("Sku") or "",
-            name=body.get("name") or body.get("Name") or "",
-            price=float(body.get("price") or body.get("Price") or 0.0),
-            stock=int(body.get("stock") or body.get("Stock") or 0),
-            attributes=attrs,
-        )
-
-        # Add or update variant
-        existing_idx = next(
-            (i for i, v in enumerate(product.variants) if v.variant_id == variant.variant_id), -1
-        )
-        if existing_idx >= 0:
-            product.variants[existing_idx] = variant
-        else:
+        # มีอยู่แล้ว = event นี้ถูกส่งซ้ำ ต้องแก้ตัวเดิม ไม่สร้างทับ ไม่งั้น variant ที่ปิดขายไปแล้วจะกลับมาเปิด
+        variant = next((v for v in product.variants if v.variant_id == variant_id), None)
+        if variant is None:
+            variant = VariantInfo(variant_id=variant_id, sku="", name="", price=0.0, stock=0)
             product.variants.append(variant)
+
+        variant.sku = body.get("sku") or body.get("Sku") or ""
+        variant.name = body.get("name") or body.get("Name") or ""
+        variant.attributes = attrs
+        occurred_at = self._occurred_at(body)
+        price = float(body.get("price") or body.get("Price") or 0.0)
+        self._set_if_newer(variant, "price", price, occurred_at)
+        stock = int(body.get("stock") or body.get("Stock") or 0)
+        self._set_if_newer(variant, "stock", stock, occurred_at)
 
         self._embed_and_upsert(product)
 
@@ -347,8 +375,9 @@ class ProductEventConsumer:
         )
 
         product = self._require_product(product_id, "PRODUCT_PRICE_CHANGED")
-        self._require_variant(product, variant_id, "PRODUCT_PRICE_CHANGED").price = float(new_price)
-        self._embed_and_upsert(product)
+        variant = self._require_variant(product, variant_id, "PRODUCT_PRICE_CHANGED")
+        if self._set_if_newer(variant, "price", float(new_price), self._occurred_at(body)):
+            self._embed_and_upsert(product)
 
     def _handle_product_deleted(self, body: dict) -> None:
         product_id = body.get("product_id") or body.get("ProductID")
@@ -379,8 +408,9 @@ class ProductEventConsumer:
         )
 
         product = self._require_product(product_id, "STOCK_ADJUSTED/UPDATED")
-        self._require_variant(product, variant_id, "STOCK_ADJUSTED/UPDATED").stock = int(new_stock)
-        self._embed_and_upsert(product)
+        variant = self._require_variant(product, variant_id, "STOCK_ADJUSTED/UPDATED")
+        if self._set_if_newer(variant, "stock", int(new_stock), self._occurred_at(body)):
+            self._embed_and_upsert(product)
 
     def _handle_product_active_changed(self, body: dict) -> None:
         product_id = body.get("product_id") or body.get("ProductID")
@@ -392,8 +422,8 @@ class ProductEventConsumer:
             raise PermanentError("PRODUCT_ACTIVE_CHANGED payload missing product_id")
 
         product = self._require_product(product_id, "PRODUCT_ACTIVE_CHANGED")
-        product.is_active = bool(is_active)
-        self._embed_and_upsert(product)
+        if self._set_if_newer(product, "is_active", bool(is_active), self._occurred_at(body)):
+            self._embed_and_upsert(product)
 
     def _handle_variant_active_changed(self, body: dict) -> None:
         product_id = body.get("product_id") or body.get("ProductID")
@@ -408,10 +438,9 @@ class ProductEventConsumer:
             )
 
         product = self._require_product(product_id, "PRODUCT_VARIANT_ACTIVE_CHANGED")
-        self._require_variant(
-            product, variant_id, "PRODUCT_VARIANT_ACTIVE_CHANGED"
-        ).is_active = bool(is_active)
-        self._embed_and_upsert(product)
+        variant = self._require_variant(product, variant_id, "PRODUCT_VARIANT_ACTIVE_CHANGED")
+        if self._set_if_newer(variant, "is_active", bool(is_active), self._occurred_at(body)):
+            self._embed_and_upsert(product)
 
     def _handle_product_categories_updated(self, body: dict) -> None:
         product_id = body.get("product_id") or body.get("ProductID")
