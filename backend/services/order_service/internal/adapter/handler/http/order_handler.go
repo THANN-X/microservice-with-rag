@@ -6,10 +6,13 @@
 package http
 
 import (
+	"errors"
 	"errs"
 	"httpcore"
+	"order_service/internal/core/domain"
 	service "order_service/internal/core/port/service"
 	dto "order_service/internal/core/port/service/dto"
+	"order_service/internal/core/port/service/mapper"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v2"
@@ -50,6 +53,11 @@ func (h *orderHandler) PlaceOrder(c *fiber.Ctx) error {
 
 	orderRes, err := h.cmdService.PlaceOrder(c.UserContext(), customerID, req)
 	if err != nil {
+		// WHY ไม่ผ่าน HandleError? — มันตอบได้แค่ข้อความ แต่หน้าเว็บต้องได้ราคาใหม่ของแต่ละชิ้นด้วย
+		var changed *domain.PriceChangedError
+		if errors.As(err, &changed) {
+			return c.Status(fiber.StatusConflict).JSON(mapper.ToPriceChangedRes(changed))
+		}
 		return httpcore.HandleError(c, err)
 	}
 

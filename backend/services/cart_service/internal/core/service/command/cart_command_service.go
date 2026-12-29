@@ -107,6 +107,23 @@ func (s *cartCommandService) UpdateItemQuantity(ctx context.Context, userID uint
 	return res, nil
 }
 
+// UpdateItemPrice — เปลี่ยนราคาที่จดไว้ในตะกร้า
+func (s *cartCommandService) UpdateItemPrice(ctx context.Context, userID uint, variantID uint, price float64) error {
+	cart, err := s.cmdRepo.FindOrCreateByUserID(ctx, userID)
+	if err != nil {
+		return errs.NewUnexpectedError()
+	}
+
+	if err := s.cmdRepo.SetItemPrice(ctx, cart.ID, variantID, price); err != nil {
+		if errors.Is(err, domain.ErrItemNotFound) {
+			return errs.NewNotFoundError("cart item not found")
+		}
+		logs.Error("UpdateItemPrice: failed to set price")
+		return errs.NewUnexpectedError()
+	}
+	return nil
+}
+
 // ClearCart — ล้างของในตะกร้าทั้งหมด
 func (s *cartCommandService) ClearCart(ctx context.Context, userID uint) error {
 	cart, err := s.cmdRepo.FindOrCreateByUserID(ctx, userID)

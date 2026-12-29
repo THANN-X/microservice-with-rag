@@ -95,6 +95,33 @@ func (h *cartHandler) UpdateItemQuantity(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(res)
 }
 
+// PATCH /cart/items/:variantId
+// UpdateItemPrice เปลี่ยนราคาที่จดไว้ในตะกร้า จำนวนคงเดิม
+func (h *cartHandler) UpdateItemPrice(c *fiber.Ctx) error {
+	userID, ok := c.Locals("user_id").(uint)
+	if !ok {
+		return httpcore.HandleError(c, errs.NewUnauthorizedError("invalid user ID in token"))
+	}
+
+	variantID64, err := strconv.ParseUint(c.Params("variantId"), 10, 32)
+	if err != nil {
+		return httpcore.HandleError(c, errs.NewValidationError("invalid variant ID"))
+	}
+
+	req := &dto.UpdateCartItemPriceReq{}
+	if err := c.BodyParser(req); err != nil {
+		return httpcore.HandleError(c, errs.NewValidationError("invalid request body"))
+	}
+	if err := h.validator.Struct(req); err != nil {
+		return httpcore.HandleError(c, errs.NewValidationError(err.Error()))
+	}
+
+	if err := h.cmdService.UpdateItemPrice(c.UserContext(), userID, uint(variantID64), req.Price); err != nil {
+		return httpcore.HandleError(c, err)
+	}
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
 // DELETE /cart/items/:variantId
 // RemoveItem ลบ item ออกจากตะกร้า
 func (h *cartHandler) RemoveItem(c *fiber.Ctx) error {

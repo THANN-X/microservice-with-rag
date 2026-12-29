@@ -38,6 +38,11 @@ func (m *mockCartCommandRepo) SetItemQuantity(ctx context.Context, cartID uint, 
 	return args.Error(0)
 }
 
+func (m *mockCartCommandRepo) SetItemPrice(ctx context.Context, cartID uint, variantID uint, price float64) error {
+	args := m.Called(ctx, cartID, variantID, price)
+	return args.Error(0)
+}
+
 func (m *mockCartCommandRepo) RemoveItem(ctx context.Context, cartID uint, variantID uint) error {
 	args := m.Called(ctx, cartID, variantID)
 	return args.Error(0)
@@ -328,6 +333,42 @@ func TestUpdateItemQuantity_FindOrCreateFails_ReturnsUnexpectedError(t *testing.
 	repo.AssertExpectations(t)
 	repo.AssertNotCalled(t, "SetItemQuantity", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	repo.AssertNotCalled(t, "RemoveItem", mock.Anything, mock.Anything, mock.Anything)
+}
+
+// --- UpdateItemPrice ---
+
+func TestUpdateItemPrice(t *testing.T) {
+	cases := []struct {
+		name     string
+		repoErr  error
+		wantCode int // 0 = สำเร็จ
+	}{
+		{"changes only the price", nil, 0},
+		{"item already removed", domain.ErrItemNotFound, http.StatusNotFound},
+		{"database error", errors.New("db error"), http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := new(mockCartCommandRepo)
+			svc := command.NewCartCommandService(repo)
+			ctx := context.Background()
+			cart := sampleCart(1)
+			repo.On("FindOrCreateByUserID", ctx, uint(1)).Return(cart, nil).Once()
+			repo.On("SetItemPrice", ctx, cart.ID, uint(5), 1200.0).Return(tc.repoErr).Once()
+
+			err := svc.UpdateItemPrice(ctx, 1, 5, 1200)
+
+			if tc.wantCode == 0 {
+				assert.NoError(t, err)
+			} else {
+				appErr, ok := err.(errs.AppError)
+				assert.True(t, ok, "expected errs.AppError, got %T", err)
+				assert.Equal(t, tc.wantCode, appErr.Code)
+			}
+			repo.AssertExpectations(t)
+			repo.AssertNotCalled(t, "SetItemQuantity", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+		})
+	}
 }
 
 // --- ClearCart ---

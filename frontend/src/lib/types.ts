@@ -227,9 +227,19 @@ export interface ShippingAddress {
 }
 
 export interface CreateOrderRequest {
-  items: { variant_id: number; quantity: number }[];
+  // expected_price = ราคาต่อชิ้นที่ลูกค้าเห็นบนจอ ใช้เทียบเท่านั้น ไม่ได้ใช้คิดเงิน
+  items: { variant_id: number; quantity: number; expected_price: number }[];
   shipping_address: ShippingAddress;
   note?: string;
+}
+
+// สินค้าที่ราคาบนจอไม่ตรงกับราคาจริงตอนกดสั่ง (มากับ 409 PRICE_CHANGED)
+export interface PriceChangedItem {
+  variant_id: number;
+  product_name: string;
+  variant_name: string;
+  expected_price: number;
+  current_price: number;
 }
 
 export interface CreateOrderResponse {

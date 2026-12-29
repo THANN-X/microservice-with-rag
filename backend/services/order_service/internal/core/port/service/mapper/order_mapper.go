@@ -97,3 +97,18 @@ func ToPaymentRes(p *domain.Payment) *dto.PaymentRes {
 		CreatedAt:       p.CreatedAt,
 	}
 }
+
+// ToPriceChangedRes แปลง *domain.PriceChangedError → body ของ 409
+func ToPriceChangedRes(e *domain.PriceChangedError) *dto.PriceChangedRes {
+	items := make([]dto.PriceChangedItem, len(e.Changes))
+	for i, c := range e.Changes {
+		items[i] = dto.PriceChangedItem{
+			VariantID:     c.VariantID,
+			ProductName:   c.ProductName,
+			VariantName:   c.VariantName,
+			ExpectedPrice: c.ExpectedPrice,
+			CurrentPrice:  c.CurrentPrice,
+		}
+	}
+	return &dto.PriceChangedRes{Error: e.Error(), Code: "PRICE_CHANGED", Items: items}
+}

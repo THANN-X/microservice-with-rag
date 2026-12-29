@@ -134,6 +134,26 @@ func (r *cartRepository) SetItemQuantity(ctx context.Context, cartID uint, varia
 	return nil
 }
 
+// SetItemPrice — เปลี่ยนราคาที่จดไว้
+// WHY ไม่รับจำนวนมาด้วย? — อีกแท็บอาจเพิ่งเพิ่มจำนวน ถ้าเขียนทับด้วยเลขที่แท็บนี้เห็น ของที่เพิ่มจะหาย
+func (r *cartRepository) SetItemPrice(ctx context.Context, cartID uint, variantID uint, price float64) error {
+	result := r.GetDB(ctx).
+		Model(&entity.CartItemEntity{}).
+		Where("cart_id = ? AND variant_id = ?", cartID, variantID).
+		Updates(map[string]interface{}{
+			"price":      price,
+			"updated_at": time.Now(),
+		})
+
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return domain.ErrItemNotFound
+	}
+	return nil
+}
+
 // RemoveItem — ลบ item ด้วย GORM Delete + Where condition
 func (r *cartRepository) RemoveItem(ctx context.Context, cartID uint, variantID uint) error {
 	result := r.GetDB(ctx).

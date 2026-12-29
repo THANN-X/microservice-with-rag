@@ -5,7 +5,8 @@ import Image from "next/image";
 import { useCart } from "@/context/cart-context";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/context/toast-context";
-import { orderService, isPaymentAlreadyReceived } from "@/lib/services";
+import { orderService, isPaymentAlreadyReceived, getPriceChanges } from "@/lib/services";
+import type { PriceChangedItem } from "@/lib/types";
 import { formatBaht } from "@/lib/utils";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -37,7 +38,7 @@ const ADDRESS_FIELDS = {
 
 // ─── Inner checkout form (ต้องอยู่ใน <Elements> provider) ───────────────────
 function CheckoutForm() {
-  const { cart, clearCart } = useCart();
+  const { cart, clearCart, updatePrices } = useCart();
   const { user, loading } = useAuth();
   const toast = useToast();
   const router = useRouter();
@@ -77,6 +78,9 @@ function CheckoutForm() {
   // Idempotency: เก็บ order ที่รอชำระเงินอยู่ → ถ้า payment fail แล้ว retry จะใช้ order เดิม ไม่สร้างใหม่
   // details = ของกับที่อยู่ตอนสร้าง ใช้ดูว่าลูกค้าแก้อะไรหลังจากนั้นหรือเปล่า
   const [pendingOrder, setPendingOrder] = useState<{ id: string; details: string } | null>(null);
+
+  // สินค้าที่ราคาเพิ่งเปลี่ยน รอลูกค้ายืนยันว่าจะซื้อในราคาใหม่ (null = ไม่มี)
+  const [priceChanges, setPriceChanges] = useState<PriceChangedItem[] | null>(null);
 
   // Card validation: true เมื่อ CardElement กรอกครบและถูกต้อง
   const [isCardComplete, setIsCardComplete] = useState(false);
@@ -214,10 +218,11 @@ function CheckoutForm() {
     if (!stripe || !elements) return;
     setSubmitting(true);
     setError(null);
+    setPriceChanges(null);
 
     // Idempotency: ถ้ามี order ค้างอยู่ (payment fail ก่อนหน้า) → ใช้ order เดิม ไม่สร้างใหม่
     let orderId = pendingOrder?.id ?? null;
-    const details = JSON.stringify([items.map((i) => [i.variant_id, i.quantity]), address]);
+    const details = JSON.stringify([items.map((i) => [i.variant_id, i.quantity, i.price]), address]);
     const detailsChanged = !!pendingOrder && pendingOrder.details !== details;
     try {
       // order_service ไม่มีทางแก้ที่อยู่ของ order ที่สร้างแล้ว → ปิดใบเดิมแล้วสร้างใหม่
@@ -235,7 +240,9 @@ function CheckoutForm() {
           items: items.map((i) => ({
             variant_id: i.variant_id,
             quantity: i.quantity,
-            // unit_price ไม่ส่ง — order_service ดึงราคาจาก catalog_service เอง (ป้องกัน price tampering)
+            // ราคาที่โชว์บนจอ — order_service คิดเงินจากราคา catalog เสมอ (ป้องกัน price tampering)
+            // ค่านี้ใช้เทียบเท่านั้น ถ้าไม่ตรงจะไม่สร้าง order แล้วตอบ 409 กลับมาให้ลูกค้ายืนยันก่อน
+            expected_price: i.price ?? 0,
           })),
           shipping_address: address,
           note: "",
@@ -282,6 +289,16 @@ function CheckoutForm() {
       // รอบก่อนตัดเงินสำเร็จแล้วแต่หน้านี้ไม่รู้ (เน็ตหลุดตอนรอผล)
       if (orderId && isPaymentAlreadyReceived(e)) {
         goToPaidOrder(orderId, detailsChanged);
+        return;
+      }
+      const changes = getPriceChanges(e);
+      if (changes) {
+        // จอโชว์ราคาใหม่ทันที แต่ยังไม่สั่งให้ ลูกค้าต้องกดยืนยันเอง
+        updatePrices(new Map(changes.map((c) => [c.variant_id, c.current_price])));
+        setPriceChanges(changes);
+        // Why รอก่อนเปิดปุ่ม: ปุ่มยอมรับราคาใหม่ขึ้นมาตรงที่เดิม คนที่คลิกรัวๆ จะยอมรับไปโดยไม่ทันเห็นราคา
+        await new Promise((r) => setTimeout(r, 1000));
+        setSubmitting(false);
         return;
       }
       setError(e instanceof Error ? e.message : "เกิดข้อผิดพลาด กรุณาลองใหม่");
@@ -699,13 +716,38 @@ function CheckoutForm() {
                 <span className="text-xl font-black text-primary">{formatBaht(subtotal)}</span>
               </div>
             </div>
+            {priceChanges && (
+              <div role="alert" className="mt-7 bg-error-container/20 rounded-xl p-4 space-y-3 text-sm text-on-surface">
+                <p className="font-bold text-error">ราคาสินค้าเปลี่ยน ยังไม่ได้สั่งซื้อ</p>
+                <ul className="space-y-2">
+                  {priceChanges.map((c) => (
+                    <li key={c.variant_id}>
+                      <p className="font-medium">{c.product_name} ({c.variant_name})</p>
+                      <p>
+                        {c.expected_price > 0 && (
+                          <><del className="text-on-surface-variant whitespace-nowrap">{formatBaht(c.expected_price)}</del>{" → "}</>
+                        )}
+                        <span className="font-bold whitespace-nowrap">{formatBaht(c.current_price)}</span> ต่อชิ้น
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+                <p>ยอดชำระใหม่ <span className="font-bold whitespace-nowrap">{formatBaht(subtotal)}</span></p>
+              </div>
+            )}
             <button
+              key={priceChanges ? "accept" : "submit"} // สร้างปุ่มใหม่ โฟกัสจึงหลุด กด Enter ค้างไว้ก็ไม่ยอมรับราคาใหม่เอง
               onClick={handleSubmit}
               disabled={!canSubmit}
               className="w-full mt-7 editorial-gradient text-white py-4 rounded-xl font-bold text-base shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all active:scale-[0.98] disabled:opacity-50"
             >
-              {submitting ? "กำลังดำเนินการ..." : "ยืนยันการสั่งซื้อ"}
+              {priceChanges ? "ซื้อในราคาใหม่" : submitting ? "กำลังดำเนินการ..." : "ยืนยันการสั่งซื้อ"}
             </button>
+            {priceChanges && (
+              <Link href="/cart" className="block text-center text-sm font-bold text-primary hover:underline mt-3">
+                กลับไปแก้ไขตะกร้า
+              </Link>
+            )}
             {missingFields.length > 0 && (
               <p className="text-center text-xs text-on-surface-variant mt-3">
                 ยังไม่ได้กรอก: {missingFields.join(", ")}
