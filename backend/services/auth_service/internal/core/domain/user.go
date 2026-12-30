@@ -21,6 +21,9 @@ type User struct {
 	Phone     string
 	Address   string
 	Role      string
+	// What: เจ้าของอีเมลยืนยันตัวผ่าน Google แล้ว
+	// Why:  ตอนสมัครด้วยรหัสผ่านเราไม่ได้ตรวจว่าคนสมัครเป็นเจ้าของอีเมลจริง (ดู GoogleLoginUser)
+	EmailVerified bool
 }
 
 // What: hash password แล้วเก็บไว้ใน Password value object

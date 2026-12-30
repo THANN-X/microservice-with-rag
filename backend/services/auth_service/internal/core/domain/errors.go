@@ -19,4 +19,7 @@ var (
 	// Service layer แปลงเป็น 409 Conflict — เป็น safety net ของการเช็คซ้ำก่อน insert
 	// ที่มี race condition อยู่ (สมัครพร้อมกันสองคนด้วยค่าเดียวกัน)
 	ErrDuplicateKey = errors.New("duplicate key")
+
+	// ErrCredentialsChanged = รหัสผ่านใน DB ไม่ใช่ตัวที่เพิ่งตรวจไปแล้ว (มีคนเปลี่ยนระหว่างทาง)
+	ErrCredentialsChanged = errors.New("credentials changed")
 )

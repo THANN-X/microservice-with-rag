@@ -13,7 +13,13 @@ type UserRepository interface {
 
 	// Modification
 	CreateUser(ctx context.Context, user *domain.User) error
-	UpdateUser(ctx context.Context, user *domain.User) error
+	// What: แก้เฉพาะชื่อ เบอร์ ที่อยู่ ไม่แตะรหัสผ่าน
+	UpdateProfile(ctx context.Context, user *domain.User) error
+	// What: เปลี่ยนรหัส เฉพาะเมื่อ hash ใน DB ยังเป็น oldHash ไม่งั้นคืน ErrCredentialsChanged
+	ReplacePassword(ctx context.Context, userID uint, oldHash, newHash string) error
+	// What: เจ้าของอีเมลยืนยันตัวครั้งแรก → เปลี่ยนรหัสเดิมเป็น newHash และยกเลิกทุก session
+	// Returns: false = มีคนยืนยันไปก่อนแล้ว ไม่ได้แก้อะไร
+	ConfirmEmailOwner(ctx context.Context, userID uint, newHash string) (bool, error)
 	DeleteUser(ctx context.Context, id uint) error
 
 	// Retrieval

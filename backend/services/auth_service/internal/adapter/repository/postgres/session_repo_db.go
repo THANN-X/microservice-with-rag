@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // What: sessionRepositoryDB คือ Postgres implementation ของ SessionRepository
@@ -19,6 +20,27 @@ type sessionRepositoryDB struct {
 // What: constructor — return เป็น interface
 func NewSessionRepository(db *gorm.DB) port.SessionRepository {
 	return &sessionRepositoryDB{db: db}
+}
+
+// What: สร้าง session ของคนที่ login ด้วยรหัสผ่าน
+// Why ต้องเช็ค hash อีกรอบ? การตรวจรหัส (bcrypt) ใช้เวลาหลายสิบ ms
+//
+//	ระหว่างนั้นเจ้าของอีเมลอาจยืนยันตัวแล้วเปลี่ยนรหัสไป (ConfirmEmailOwner) คนที่ใช้รหัสเก่าต้องไม่ได้ session
+//	FOR UPDATE ทำให้สองงานนี้ต้องต่อคิวกัน
+func (r *sessionRepositoryDB) CreatePasswordSession(ctx context.Context, session *domain.Session, checkedHash string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id").
+			Where("id = ? AND password = ?", session.UserID, checkedHash).
+			First(&entity.UserEntity{}).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return domain.ErrCredentialsChanged
+		}
+		if err != nil {
+			return err
+		}
+		return (&sessionRepositoryDB{db: tx}).CreateSession(ctx, session)
+	})
 }
 
 // What: บันทึก session ใหม่ลง DB แล้ว sync ID กลับไปยัง domain object

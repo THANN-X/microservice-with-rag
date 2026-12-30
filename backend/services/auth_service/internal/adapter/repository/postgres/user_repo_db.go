@@ -43,24 +43,59 @@ func (r *userRepositoryDB) CreateUser(ctx context.Context, user *domain.User) er
 	return nil
 }
 
-// What: อัปเดต user ที่มีอยู่แล้วใน DB (save ทั้งแถว)
-// Why:  GORM Save ทำ UPDATE ถ้ามี ID — safe สำหรับ update แบบ full-replace
-// TODO: พิจารณาใช้ Updates แทน Save ถ้าต้องการ partial update เพื่อป้องกัน overwrite field ที่ไม่เป็น zero value
-func (r *userRepositoryDB) UpdateUser(ctx context.Context, user *domain.User) error {
-	userEntity := entity.ToUserEntity(user)
-	result := r.db.WithContext(ctx).Save(userEntity)
+// What: แก้เฉพาะช่องโปรไฟล์
+// Why ไม่ Save ทั้งแถว? แถวที่อ่านมาก่อนหน้านี้มีรหัสผ่านเก่าติดมาด้วย
+//
+//	ถ้าเจ้าของอีเมลเพิ่งยืนยันตัวระหว่างนั้น การเขียนทั้งแถวจะเอารหัสเก่ากลับมา
+func (r *userRepositoryDB) UpdateProfile(ctx context.Context, user *domain.User) error {
+	return r.db.WithContext(ctx).Model(&entity.UserEntity{}).
+		Where("id = ?", user.ID).
+		Updates(map[string]any{
+			"first_name": user.FirstName,
+			"last_name":  user.LastName,
+			"phone":      user.Phone,
+			"address":    user.Address,
+		}).Error
+}
+
+// What: เปลี่ยนรหัสผ่านแบบเทียบก่อนเขียน (compare-and-set)
+func (r *userRepositoryDB) ReplacePassword(ctx context.Context, userID uint, oldHash, newHash string) error {
+	result := r.db.WithContext(ctx).Model(&entity.UserEntity{}).
+		Where("id = ? AND password = ?", userID, oldHash).
+		Update("password", newHash)
 	if result.Error != nil {
 		return result.Error
 	}
-
 	if result.RowsAffected == 0 {
-		return result.Error
+		return domain.ErrCredentialsChanged
 	}
-
-	// What: sync UpdatedAt กลับไปยัง domain object
-	user.UpdatedAt = userEntity.UpdatedAt
-
 	return nil
+}
+
+// What: ยกบัญชีให้เจ้าของอีเมลตัวจริง ดู GoogleLoginUser
+//
+// Why ต้อง UPDATE user ก่อน session? UPDATE ล็อกแถว user ไว้จนจบ transaction
+//
+//	คนที่กำลัง login ด้วยรหัสเก่า (CreatePasswordSession) จะเสร็จก่อนเรา แล้วโดนยกเลิกข้างล่าง
+//	หรือไม่ก็ต้องรอเรา แล้วพบว่ารหัสเปลี่ยนไปแล้ว → ไม่มี session ไหนหลุดรอด
+func (r *userRepositoryDB) ConfirmEmailOwner(ctx context.Context, userID uint, newHash string) (bool, error) {
+	confirmed := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&entity.UserEntity{}).
+			Where("id = ? AND email_verified = ?", userID, false).
+			Updates(map[string]any{"password": newHash, "email_verified": true})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return nil // กด Google พร้อมกันสองครั้ง อีกคำขอทำไปแล้ว
+		}
+		confirmed = true
+		return tx.Model(&entity.SessionEntity{}).
+			Where("user_id = ? AND is_revoked = ?", userID, false).
+			Update("is_revoked", true).Error
+	})
+	return confirmed && err == nil, err
 }
 
 // What: soft-delete user (GORM เติม deleted_at แทนลบจริง)

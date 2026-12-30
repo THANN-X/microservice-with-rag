@@ -197,7 +197,7 @@ func (h *authHandler) GoogleLogin(c *fiber.Ctx) error {
 	}
 
 	h.setRefreshTokenCookie(c, tokens.RefreshToken)
-	return c.JSON(fiber.Map{"access_token": tokens.AccessToken})
+	return c.JSON(fiber.Map{"access_token": tokens.AccessToken, "password_reset": tokens.PasswordReset})
 }
 
 // GetMe คืนโปรไฟล์ของผู้ใช้ปัจจุบัน โดยเช็ค role จาก JWT

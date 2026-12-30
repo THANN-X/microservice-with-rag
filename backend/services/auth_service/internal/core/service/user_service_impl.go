@@ -102,7 +102,7 @@ func (s *userService) UpdateUserProfile(ctx context.Context, userID uint, userUp
 	updatedUser := existingUser.UpdateUserProfile(userDomain)
 
 	// What: บันทึก user ที่อัปเดตแล้วกลับไปยัง DB
-	if err = s.userRepo.UpdateUser(ctx, updatedUser); err != nil {
+	if err = s.userRepo.UpdateProfile(ctx, updatedUser); err != nil {
 		logs.Error(err)
 		return nil, errs.NewUnexpectedError()
 	}
@@ -123,6 +123,8 @@ func (s *userService) ChangePassword(ctx context.Context, userID uint, oldPasswo
 		return errs.NewNotFoundError("user not found")
 	}
 
+	oldHash := user.Password.String()
+
 	// What: domain method ตรวจสอบ old password และ hash new password ในครั้งเดียว
 	if err := user.ChangePassword(oldPassword, newPassword); err != nil {
 		logs.Error(err)
@@ -133,9 +135,12 @@ func (s *userService) ChangePassword(ctx context.Context, userID uint, oldPasswo
 		return errs.NewValidationError("password change failed")
 	}
 
-	// What: save user กลับไป — password hash ถูก update แล้วใน domain object
-	if err = s.userRepo.UpdateUser(ctx, user); err != nil {
+	// What: บันทึก hash ใหม่ เฉพาะเมื่อรหัสใน DB ยังเป็นตัวที่เพิ่งตรวจไป
+	if err = s.userRepo.ReplacePassword(ctx, user.ID, oldHash, user.Password.String()); err != nil {
 		logs.Error(err)
+		if errors.Is(err, domain.ErrCredentialsChanged) {
+			return errs.NewUnauthorizedError("incorrect old password")
+		}
 		return errs.NewUnexpectedError()
 	}
 

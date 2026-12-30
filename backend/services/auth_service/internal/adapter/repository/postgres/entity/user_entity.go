@@ -22,6 +22,8 @@ type UserEntity struct {
 	Address  string `gorm:"type:text"`
 	// Why: default 'customer' เพื่อป้องกัน role ว่างเป็น empty string
 	Role string `gorm:"type:varchar(20);default:'customer';not null"`
+	// Why: default false → บัญชีที่มีอยู่ก่อนเพิ่มช่องนี้ถือว่ายังไม่เคยยืนยัน
+	EmailVerified bool `gorm:"default:false;not null"`
 }
 
 // What: แปลง UserEntity (ORM) → domain.User (pure domain)
@@ -47,6 +49,8 @@ func (u *UserEntity) ToUserDomain() *domain.User {
 		Phone:    u.Phone,
 		Address:  u.Address,
 		Role:     u.Role,
+
+		EmailVerified: u.EmailVerified,
 	}
 }
 
@@ -73,5 +77,7 @@ func ToUserEntity(user *domain.User) *UserEntity {
 		Phone:    user.Phone,
 		Address:  user.Address,
 		Role:     user.Role,
+
+		EmailVerified: user.EmailVerified,
 	}
 }
