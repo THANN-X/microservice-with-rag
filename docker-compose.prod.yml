@@ -80,6 +80,8 @@ services:
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS in .env to the public frontend origin}
       # WHY ต้องเชื่อ proxy? ทุก request มาจาก reverse proxy → ถ้าไม่อ่าน X-Forwarded-For ที่มันเติมให้
       #     ผู้ใช้ทุกคนจะถูกนับเป็นคนเดียวกัน แล้วทั้งเว็บถามได้รวมกันแค่ 3 ข้อต่อนาที
+      #     และคนเดียวยิงครบ 500 ครั้งต่อนาที คนอื่นก็เข้าร้านไม่ได้
+      # ⚠️ reverse proxy ต้องส่ง X-Forwarded-For ทั้งทางที่ไป BFF และทางที่ไป frontend (Next.js ส่งต่อให้แต่ไม่เติมเอง)
       # WHY ช่วง IP ของ Docker? proxy บน host เข้ามาทาง gateway ของ network ส่วน proxy ที่เป็น container อยู่ใน network เดียวกัน
       #     ทั้งสองแบบ IP อยู่ในช่วงนี้ แต่เลขจริงเปลี่ยนได้เมื่อสร้าง network ใหม่
       # ⚠️ ปลอดภัยเพราะ port ด้านบนผูก 127.0.0.1 ถ้าเปิด BFF ออกอินเทอร์เน็ตตรงๆ คนนอกก็จะผ่าน gateway เดียวกัน

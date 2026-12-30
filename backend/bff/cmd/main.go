@@ -11,11 +11,9 @@ import (
 	"log"
 	"os"
 	"strconv"
-	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
-	"github.com/gofiber/fiber/v2/middleware/limiter"
 )
 
 // What: BFF (Backend For Frontend) — จุดเข้าเดียวของ frontend → backend ทั้งระบบ
@@ -168,12 +166,12 @@ func main() {
 
 	// What: Rate Limiter — จำกัดจำนวน request ต่อนาที
 	// Why:  ป้องกัน brute force / DDoS — centralize ที่ BFF แทนที่จะใส่ทุก service
-	// Note: 500/min เพราะ development mode มี OPTIONS preflight + retry + HMR request
+	// Note: 500/min ต่อลูกค้าหนึ่งคน เพราะ development mode มี OPTIONS preflight + retry + HMR request
 	//       ถ้าใช้ 100/min จะ trigger 429 เร็วมากขณะ dev
-	app.Use(limiter.New(limiter.Config{
-		Max:        500,
-		Expiration: 1 * time.Minute,
-	}))
+	//       5000/min คือโควตาของ frontend ตอนดึงสินค้ามา render เอง (ลูกค้าทุกคนใช้ร่วมกัน)
+	for _, limit := range bffmiddleware.RateLimits(500, 5000, trustedProxies) {
+		app.Use(limit)
+	}
 
 	// What: Gateway Auth Middleware — centralized JWT validation + admin guard
 	// Why:  ทุก service ไม่ต้อง validate JWT เอง — BFF ทำที่เดียว
