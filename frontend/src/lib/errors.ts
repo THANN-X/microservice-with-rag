@@ -38,3 +38,10 @@ export function toAuthMessage(err: unknown, fallback: string, invalid: string = 
   if (message.startsWith("Validation failed")) return invalid;
   return AUTH_MESSAGES[message] ?? fallback;
 }
+
+/**
+ * What: บอกลูกค้าที่เข้าด้วย Google ครั้งแรก ทั้งที่อีเมลนี้เคยสมัครด้วยรหัสผ่านไว้
+ * Why:  auth_service ยกเลิกรหัสเดิม เพราะคนสมัครไว้อาจไม่ใช่เจ้าของอีเมล ถ้าไม่บอก ลูกค้าจะงงว่ารหัสเดิมใช้ไม่ได้
+ */
+export const PASSWORD_RESET_NOTICE =
+  "ยืนยันอีเมลกับ Google แล้ว ถ้าเคยตั้งรหัสผ่านไว้ รหัสเดิมใช้ไม่ได้อีก ครั้งต่อไปให้เข้าด้วยปุ่ม Google";

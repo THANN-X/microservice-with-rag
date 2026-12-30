@@ -69,6 +69,7 @@ jobs:
           --health-interval 2s --health-timeout 10s --health-retries 30
     env:
       DATABASE_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=postgres sslmode=disable
+      AUTH_SERVICE_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=auth_db sslmode=disable
       ORDER_SERVICE_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=order_db sslmode=disable
       PRODUCT_SERVICE_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=product_db sslmode=disable
       CATALOG_SERVICE_TEST_MONGO_URI: mongodb://127.0.0.1:27017
@@ -84,8 +85,10 @@ jobs:
         run: go version    
 
       # WHY แยกก้อนจาก order_db? สอง service มีตาราง outbox_event ชื่อเดียวกัน แต่ชนิดคอลัมน์ไม่ตรงกัน (id เป็น varchar กับ uuid)
-      - name: Create product_db
-        run: docker exec ${{ job.services.postgres.id }} createdb -U postgres product_db
+      - name: Create auth_db and product_db
+        run: |
+          docker exec ${{ job.services.postgres.id }} createdb -U postgres auth_db
+          docker exec ${{ job.services.postgres.id }} createdb -U postgres product_db
 
       # วนทุก module ทุกครั้งที่ filter go ตรง ไม่ได้เลือกเฉพาะ module ที่ diff แตะ
       # ผลคือแก้ pkg ตัวไหน service ทุกตัวที่ replace ไปหามันก็ถูก build/test ใหม่ด้วยอยู่แล้ว

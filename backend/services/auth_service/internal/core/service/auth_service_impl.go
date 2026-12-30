@@ -27,6 +27,8 @@ type authService struct {
 	sessionRepo    repo.SessionRepository
 	jwtService     *jwtutils.JWTService
 	googleClientID string
+	// Why: แยกเป็นช่องเพื่อให้เทสต์ใส่ตัวปลอมได้ ของจริงต้องถามกุญแจจาก Google
+	validateGoogle func(ctx context.Context, idToken, audience string) (*idtoken.Payload, error)
 }
 
 // What: constructor — inject dependencies ทั้งหมดที่ auth service ต้องการ
@@ -37,6 +39,7 @@ func NewAuthService(userRepo repo.UserRepository, adminRepo repo.AdminRepository
 		sessionRepo:    sessionRepo,
 		jwtService:     jwtService,
 		googleClientID: googleClientID,
+		validateGoogle: idtoken.Validate,
 	}
 }
 
@@ -104,9 +107,13 @@ func (s *authService) LoginUser(ctx context.Context, email, password, ipAddress,
 		IsRevoked: false,
 	}
 
-	if err = s.sessionRepo.CreateSession(ctx, session); err != nil {
+	if err = s.sessionRepo.CreatePasswordSession(ctx, session, user.Password.String()); err != nil {
 		logs.Error(err)
-		return nil, err
+		// Why: รหัสที่เพิ่งตรวจผ่านถูกเปลี่ยนไปแล้วระหว่างทาง = ตอนนี้เป็นรหัสผิด
+		if errors.Is(err, domain.ErrCredentialsChanged) {
+			return nil, errs.NewUnauthorizedError(invalidCredentials)
+		}
+		return nil, errs.NewUnexpectedError()
 	}
 
 	return &dto.LoginResponse{
@@ -272,7 +279,7 @@ func (s *authService) GoogleLoginUser(ctx context.Context, idToken, ipAddress, d
 	// What: ตรวจสอบ signature, exp, aud ด้วย library — caches JWKS อัตโนมัติ
 	// Why:  ถ้า googleClientID ว่าง ("") library จะ skip aud check
 	//       → config.LoadConfig บังคับให้ตั้ง GOOGLE_CLIENT_ID ไม่งั้น service ไม่ start
-	payload, err := idtoken.Validate(ctx, idToken, s.googleClientID)
+	payload, err := s.validateGoogle(ctx, idToken, s.googleClientID)
 	if err != nil {
 		logs.Error(err)
 		return nil, errs.NewUnauthorizedError("invalid Google ID token")
@@ -293,6 +300,7 @@ func (s *authService) GoogleLoginUser(ctx context.Context, idToken, ipAddress, d
 		return nil, errs.NewValidationError("could not retrieve email from Google token")
 	}
 
+	passwordReset := false
 	// What: ค้นหา user ด้วย email — ถ้าไม่มีให้สร้างใหม่ (find-or-create)
 	user, err := s.userRepo.FindByEmail(ctx, email)
 	if err != nil {
@@ -312,12 +320,13 @@ func (s *authService) GoogleLoginUser(ctx context.Context, idToken, ipAddress, d
 			Email:     email,
 			Phone:     "",
 			Address:   "",
+			// Why: Google ยืนยันแล้วว่าเป็นเจ้าของอีเมลนี้ (เช็ค emailVerified ข้างบน)
+			EmailVerified: true,
 		}
 
 		// What: ตั้ง Random Password ที่คาดเดาไม่ได้ (True Random)
 		// Why: ปลอดภัยกว่าการเอา Sub มาต่อ String เพราะหากมีช่องโหว่ให้ Login ด้วย Email ปกติ แฮกเกอร์ก็เดารหัสผ่านนี้ไม่ได้
-		secureRandomPwd, _ := generateSecureToken(32)
-		if err := newUser.SetPassword(secureRandomPwd); err != nil {
+		if err := setRandomPassword(newUser); err != nil {
 			logs.Error(err)
 			return nil, errs.NewUnexpectedError()
 		}
@@ -327,6 +336,21 @@ func (s *authService) GoogleLoginUser(ctx context.Context, idToken, ipAddress, d
 			return nil, errs.NewUnexpectedError()
 		}
 		user = newUser
+	} else if !user.EmailVerified {
+		// What: บัญชีนี้มีคนสมัครด้วยรหัสผ่านไว้ก่อน และเพิ่งมีเจ้าของอีเมลตัวจริงมายืนยันเป็นครั้งแรก
+		//       → ทิ้งรหัสเดิมและยกเลิกทุก session
+		// Why:  หน้าสมัครไม่ได้ตรวจว่าเป็นเจ้าของอีเมลจริง คนสมัครอาจเป็นคนอื่นที่พิมพ์อีเมลนี้มา
+		//       ถ้าปล่อยรหัสเดิมไว้ คนนั้นจะเข้าบัญชีของเจ้าของตัวจริงได้ตลอด
+		// Note: access token ที่ออกไปแล้วยกเลิกไม่ได้ ใช้ได้จนครบ 15 นาที
+		if err := setRandomPassword(user); err != nil {
+			logs.Error(err)
+			return nil, errs.NewUnexpectedError()
+		}
+		passwordReset, err = s.userRepo.ConfirmEmailOwner(ctx, user.ID, user.Password.String())
+		if err != nil {
+			logs.Error(err)
+			return nil, errs.NewUnexpectedError()
+		}
 	}
 
 	// What: ออก JWT tokens เหมือน login ปกติ — ใช้ user.Role จาก DB ไม่ hardcode
@@ -361,7 +385,18 @@ func (s *authService) GoogleLoginUser(ctx context.Context, idToken, ipAddress, d
 	return &dto.LoginResponse{
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
+
+		PasswordReset: passwordReset,
 	}, nil
+}
+
+// What: ตั้งรหัสสุ่มที่ไม่มีใครรู้ บัญชีนี้จึงเข้าได้ทาง Google เท่านั้น
+func setRandomPassword(user *domain.User) error {
+	raw, err := generateSecureToken(32)
+	if err != nil {
+		return err
+	}
+	return user.SetPassword(raw)
 }
 
 // Helper function สำหรับสร้าง True Random String

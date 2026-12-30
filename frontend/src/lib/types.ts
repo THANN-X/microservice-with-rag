@@ -26,6 +26,8 @@ export interface LoginResponse {
   access_token: string;
   // Why: refresh_token ไม่อยู่ใน body อีกต่อไป — อยู่ใน HttpOnly cookie แทน (Approach B)
   refresh_token?: string;
+  // true = รหัสผ่านเดิมของบัญชีเพิ่งถูกยกเลิก เพราะเข้าด้วย Google เป็นครั้งแรก (มีเฉพาะ googleLogin)
+  password_reset?: boolean;
 }
 
 export interface RefreshRequest {

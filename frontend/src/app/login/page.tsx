@@ -5,13 +5,15 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { GoogleLogin } from "@react-oauth/google";
+import { useToast } from "@/context/toast-context";
 import { safeCallbackUrl } from "@/lib/safe-callback";
-import { toAuthMessage } from "@/lib/errors";
+import { PASSWORD_RESET_NOTICE, toAuthMessage } from "@/lib/errors";
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { login, loginWithGoogle } = useAuth();
+  const toast = useToast();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -43,7 +45,8 @@ function LoginForm() {
     setGoogleLoading(true);
     setError("");
     try {
-      await loginWithGoogle(credential);
+      const { passwordReset } = await loginWithGoogle(credential);
+      if (passwordReset) toast(PASSWORD_RESET_NOTICE, "info", 10_000);
       goToCallback();
     } catch (err: unknown) {
       setError(toAuthMessage(err, "เข้าสู่ระบบด้วย Google ไม่สำเร็จ"));
@@ -144,7 +147,7 @@ function LoginForm() {
                   <div role="status" className="rounded-xl bg-secondary-container text-on-secondary-container px-4 py-3 mb-3 text-sm thai-line-height">
                     <p>ร้านตัวอย่างนี้ยังตั้งรหัสผ่านใหม่ทางอีเมลไม่ได้</p>
                     <ul className="list-disc pl-4 mt-1 space-y-1">
-                      <li>ถ้าสมัครด้วยอีเมลของ Google กดปุ่ม Google ด้านล่าง จะเข้าบัญชีเดิมได้เลย</li>
+                      <li>ถ้าสมัครด้วยอีเมลของ Google กดปุ่ม Google ด้านล่าง จะเข้าบัญชีเดิมได้เลย (รหัสผ่านเดิมจะใช้ไม่ได้อีก)</li>
                       <li>ถ้าไม่ใช่ ให้<Link href="/register" className="font-bold underline">สมัครใหม่</Link>ด้วยอีเมลอื่น</li>
                     </ul>
                   </div>

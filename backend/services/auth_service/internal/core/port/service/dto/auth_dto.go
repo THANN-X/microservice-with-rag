@@ -25,6 +25,8 @@ type LoginAdminRequest struct {
 type LoginResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
+	// What: true = รหัสผ่านเดิมของบัญชีเพิ่งถูกยกเลิก (login ด้วย Google ครั้งแรก) หน้าเว็บต้องบอกลูกค้า
+	PasswordReset bool `json:"password_reset"`
 }
 
 // What: RefreshRequest เป็น input DTO สำหรับขอ access token ใหม่
