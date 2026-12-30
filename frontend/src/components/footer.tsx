@@ -28,7 +28,6 @@ export default function Footer() {
             <div className="flex flex-col gap-2.5">
               <Link href="/products" className="text-sm text-on-surface-variant hover:text-primary transition-colors">สินค้าทั้งหมด</Link>
               <Link href="/orders" className="text-sm text-on-surface-variant hover:text-primary transition-colors">คำสั่งซื้อ</Link>
-              <Link href="/coupons" className="text-sm text-on-surface-variant hover:text-primary transition-colors">คูปอง</Link>
             </div>
           </div>
 
@@ -36,7 +35,6 @@ export default function Footer() {
             <h4 className="text-sm font-bold text-on-surface mb-4">ช่วยเหลือ</h4>
             <div className="flex flex-col gap-2.5">
               <Link href="#" className="text-sm text-on-surface-variant hover:text-primary transition-colors">คำถามที่พบบ่อย</Link>
-              <Link href="#" className="text-sm text-on-surface-variant hover:text-primary transition-colors">นโยบายคืนสินค้า</Link>
               <Link href="/chat" className="text-sm text-on-surface-variant hover:text-primary transition-colors">ติดต่อเรา</Link>
             </div>
           </div>

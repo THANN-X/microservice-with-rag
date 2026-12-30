@@ -61,10 +61,10 @@ export default async function ProductDetailPage({ params }: Props) {
         </div>
         <div>
           <div className="editorial-gradient p-7 rounded-2xl text-white">
-            <h3 className="text-lg font-bold mb-3">โปรโมชั่นประจำเดือน</h3>
-            <p className="text-white/70 text-sm mb-5 thai-line-height">ซื้อคู่ลดทันที 500 บาท</p>
-            <Link href="/products" className="block w-full bg-white text-primary py-2.5 rounded-xl font-bold text-sm text-center hover:shadow-lg transition-shadow">
-              ดูแพ็กเกจคู่
+            <h3 className="text-lg font-bold mb-3">ยังไม่แน่ใจใช่ไหม</h3>
+            <p className="text-white/70 text-sm mb-5 thai-line-height">ถามผู้ช่วย AI เรื่องสินค้า หรือให้ช่วยหาชิ้นที่ใกล้เคียงได้</p>
+            <Link href="/chat" className="block w-full bg-white text-primary py-2.5 rounded-xl font-bold text-sm text-center hover:shadow-lg transition-shadow">
+              คุยกับผู้ช่วย AI
             </Link>
           </div>
         </div>

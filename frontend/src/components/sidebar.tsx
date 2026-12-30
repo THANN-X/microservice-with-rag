@@ -20,7 +20,6 @@ const navItems = [
   { href: "/", icon: "home", label: "หน้าหลัก", exact: true },
   { href: "/products", icon: "storefront", label: "สินค้า", exact: false },
   { href: "/orders", icon: "receipt_long", label: "คำสั่งซื้อ", exact: false },
-  { href: "/coupons", icon: "confirmation_number", label: "คูปอง", exact: true },
   { href: "/chat", icon: "smart_toy", label: "แชทกับ AI", exact: true },
 ];
 

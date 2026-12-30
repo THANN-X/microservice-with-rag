@@ -72,22 +72,22 @@ function LoginForm() {
                 สัมผัสประสบการณ์<br />ช้อปปิ้งที่เหนือระดับ
               </h1>
               <p className="text-lg opacity-90 max-w-xs thai-line-height">
-                ค้นหาสินค้าคุณภาพคัดสรรพิเศษเพื่อคุณ พร้อมข้อเสนอสุดเอ็กซ์คลูซีฟที่มีเฉพาะที่ อนันตา เท่านั้น
+                ค้นหาสินค้าคุณภาพที่คัดสรรมาเพื่อคุณ ได้ที่ อนันตา
               </p>
             </div>
             <div className="mt-12 relative z-10">
               <div className="bg-white/10 backdrop-blur-md rounded-xl p-6 border border-white/10">
                 <div className="flex items-center gap-4 mb-4">
                   <div className="w-12 h-12 rounded-full bg-white/20 flex items-center justify-center">
-                    <span className="material-symbols-outlined">local_offer</span>
+                    <span className="material-symbols-outlined">smart_toy</span>
                   </div>
                   <div>
-                    <p className="text-xs uppercase tracking-widest opacity-70">ข้อเสนอพิเศษ</p>
-                    <p className="font-bold">รับส่วนลดเพิ่ม ฿ 500</p>
+                    <p className="text-xs uppercase tracking-widest opacity-70">ผู้ช่วย AI</p>
+                    <p className="font-bold">ช่วยหาสินค้าที่ใช่ให้คุณ</p>
                   </div>
                 </div>
                 <p className="text-sm opacity-80 thai-line-height">
-                  สำหรับการสั่งซื้อครั้งแรกผ่านแอปพลิเคชันอนันตา เอ็ดดิทอเรียล
+                  บอกสิ่งที่อยากได้ แล้วให้ผู้ช่วยแนะนำสินค้าในร้าน ถามได้โดยไม่ต้องเข้าสู่ระบบ
                 </p>
               </div>
             </div>

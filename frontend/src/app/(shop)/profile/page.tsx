@@ -164,29 +164,22 @@ export default function ProfilePage() {
 
   return (
     <>
-      {/* Profile Header Bento */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-8">
-        <div className="md:col-span-2 bg-surface-container-lowest rounded-2xl p-7 flex items-center gap-5 border border-outline-variant/10">
-          <div className="w-16 h-16 rounded-full editorial-gradient flex items-center justify-center text-white text-2xl font-black shadow-lg">
-            {user.first_name?.charAt(0)?.toUpperCase() || "?"}
-          </div>
-          <div className="flex-1 min-w-0">
-            <h1 className="text-xl font-black text-on-surface truncate">{user.first_name} {user.last_name}</h1>
-            <p className="text-on-surface-variant text-sm">{'email' in user ? user.email : user.username}</p>
-            {user.phone && <p className="text-on-surface-variant text-xs mt-0.5">{user.phone}</p>}
-          </div>
-          <button
-            onClick={logout}
-            className="text-xs font-bold text-error border border-error/20 px-5 py-2 rounded-xl hover:bg-error/5 transition-colors shrink-0"
-          >
-            ออกจากระบบ
-          </button>
+      {/* Profile Header */}
+      <div className="mb-8 bg-surface-container-lowest rounded-2xl p-7 flex items-center gap-5 border border-outline-variant/10">
+        <div className="w-16 h-16 rounded-full editorial-gradient flex items-center justify-center text-white text-2xl font-black shadow-lg">
+          {user.first_name?.charAt(0)?.toUpperCase() || "?"}
         </div>
-        <div className="editorial-gradient rounded-2xl p-7 text-white flex flex-col justify-center">
-          <p className="text-[10px] uppercase tracking-widest opacity-70">กระเป๋าเงิน</p>
-          <p className="text-2xl font-black mt-1.5">฿ 0.00</p>
-          <p className="text-xs opacity-70 mt-1">ยอดเงินคงเหลือ</p>
+        <div className="flex-1 min-w-0">
+          <h1 className="text-xl font-black text-on-surface truncate">{user.first_name} {user.last_name}</h1>
+          <p className="text-on-surface-variant text-sm">{'email' in user ? user.email : user.username}</p>
+          {user.phone && <p className="text-on-surface-variant text-xs mt-0.5">{user.phone}</p>}
         </div>
+        <button
+          onClick={logout}
+          className="text-xs font-bold text-error border border-error/20 px-5 py-2 rounded-xl hover:bg-error/5 transition-colors shrink-0"
+        >
+          ออกจากระบบ
+        </button>
       </div>
 
       {/* Tabs */}

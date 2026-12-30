@@ -76,22 +76,22 @@ export default function RegisterPage() {
                 เริ่มต้นประสบการณ์<br />ช้อปปิ้งกับ อนันตา
               </h1>
               <p className="text-lg opacity-90 max-w-xs thai-line-height">
-                สมัครสมาชิกฟรีวันนี้ รับสิทธิพิเศษมากมาย พร้อมส่วนลดสำหรับสมาชิกใหม่
+                สมัครสมาชิกฟรี แล้วเริ่มสั่งซื้อได้ทันที
               </p>
             </div>
             <div className="mt-20 relative z-10">
               <div className="bg-white/10 backdrop-blur-md rounded-xl p-6 border border-white/10">
                 <div className="flex items-center gap-4 mb-4">
                   <div className="w-12 h-12 rounded-full bg-white/20 flex items-center justify-center">
-                    <span className="material-symbols-outlined">card_giftcard</span>
+                    <span className="material-symbols-outlined">local_shipping</span>
                   </div>
                   <div>
-                    <p className="text-xs uppercase tracking-widest opacity-70">สมาชิกใหม่</p>
-                    <p className="font-bold">รับส่วนลดเพิ่ม ฿ 500</p>
+                    <p className="text-xs uppercase tracking-widest opacity-70">สำหรับสมาชิก</p>
+                    <p className="font-bold">ติดตามคำสั่งซื้อได้ทุกขั้น</p>
                   </div>
                 </div>
                 <p className="text-sm opacity-80 thai-line-height">
-                  สำหรับการสั่งซื้อครั้งแรกผ่านแอปพลิเคชันอนันตา เอ็ดดิทอเรียล
+                  ดูสถานะและประวัติคำสั่งซื้อย้อนหลังได้ และตะกร้าอยู่กับบัญชี เปิดจากเครื่องไหนก็เจอ
                 </p>
               </div>
             </div>
