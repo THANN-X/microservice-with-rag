@@ -12,9 +12,10 @@ import (
 )
 
 // ShutdownTimeout เวลาที่ให้ request ที่ค้างอยู่ทำงานให้เสร็จก่อนตัดทิ้ง
-// WHY 10 วินาที? docker stop รอ 10s ก่อนส่ง SIGKILL → ต้องจบก่อนนั้น
+// WHY 8 วินาที? ต้องจบก่อน Docker ส่ง SIGKILL ซึ่ง docker-compose.yml ตั้งไว้ที่ 15s (stop_grace_period)
 //
-//	ถ้าจะเพิ่มต้องตั้ง stop_grace_period ใน compose ให้มากกว่าค่านี้ด้วย
+//	อย่าพึ่งค่าเริ่มต้นของ Docker: วัดบน Docker Desktop 29.9.2 ได้ราว 3.6s ไม่ใช่ 10s ตามคู่มือ
+//	ถ้าจะเพิ่มค่านี้ต้องเพิ่ม stop_grace_period ให้มากกว่าด้วย
 const ShutdownTimeout = 8 * time.Second
 
 // Serve รัน app ที่ addr จนกว่าจะได้ SIGINT/SIGTERM แล้วปิดแบบ graceful:
