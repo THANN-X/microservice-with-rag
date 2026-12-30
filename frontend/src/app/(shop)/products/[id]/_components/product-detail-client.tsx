@@ -331,10 +331,6 @@ export default function ProductDetailClient({ product }: ProductDetailClientProp
             <span className="material-symbols-outlined text-[20px] text-primary" style={{ fontVariationSettings: "'FILL' 1" }}>local_shipping</span>
             จัดส่งฟรีทั่วประเทศ ภายใน 1-3 วัน
           </div>
-          <div className="flex items-center gap-3 text-sm text-on-surface-variant">
-            <span className="material-symbols-outlined text-[20px] text-primary" style={{ fontVariationSettings: "'FILL' 1" }}>sync</span>
-            เปลี่ยนคืนได้ภายใน 30 วัน
-          </div>
         </div>
       </div>
     </div>

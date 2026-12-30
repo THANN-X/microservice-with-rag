@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { GoogleLogin } from "@react-oauth/google";
+import { MIN_PASSWORD_LENGTH, toAuthMessage } from "@/lib/errors";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -27,7 +28,7 @@ export default function RegisterPage() {
       await loginWithGoogle(credential);
       router.push("/");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "สมัครด้วย Google ไม่สำเร็จ");
+      setError(toAuthMessage(err, "สมัครด้วย Google ไม่สำเร็จ"));
     } finally {
       setGoogleLoading(false);
     }
@@ -47,7 +48,9 @@ export default function RegisterPage() {
       await register({ first_name: firstName, last_name: lastName, email, password, phone, address });
       router.push("/");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "สมัครสมาชิกไม่สำเร็จ");
+      setError(
+        toAuthMessage(err, "สมัครสมาชิกไม่สำเร็จ กรุณาลองใหม่อีกครั้ง", "ข้อมูลไม่ถูกต้อง กรุณาตรวจทุกช่องอีกครั้ง")
+      );
     } finally {
       setLoading(false);
     }
@@ -73,22 +76,22 @@ export default function RegisterPage() {
                 เริ่มต้นประสบการณ์<br />ช้อปปิ้งกับ อนันตา
               </h1>
               <p className="text-lg opacity-90 max-w-xs thai-line-height">
-                สมัครสมาชิกฟรีวันนี้ รับสิทธิพิเศษมากมาย พร้อมส่วนลดสำหรับสมาชิกใหม่
+                สมัครสมาชิกฟรี แล้วเริ่มสั่งซื้อได้ทันที
               </p>
             </div>
             <div className="mt-20 relative z-10">
               <div className="bg-white/10 backdrop-blur-md rounded-xl p-6 border border-white/10">
                 <div className="flex items-center gap-4 mb-4">
                   <div className="w-12 h-12 rounded-full bg-white/20 flex items-center justify-center">
-                    <span className="material-symbols-outlined">card_giftcard</span>
+                    <span className="material-symbols-outlined">local_shipping</span>
                   </div>
                   <div>
-                    <p className="text-xs uppercase tracking-widest opacity-70">สมาชิกใหม่</p>
-                    <p className="font-bold">รับส่วนลดเพิ่ม ฿ 500</p>
+                    <p className="text-xs uppercase tracking-widest opacity-70">สำหรับสมาชิก</p>
+                    <p className="font-bold">ติดตามคำสั่งซื้อได้ทุกขั้น</p>
                   </div>
                 </div>
                 <p className="text-sm opacity-80 thai-line-height">
-                  สำหรับการสั่งซื้อครั้งแรกผ่านแอปพลิเคชันอนันตา เอ็ดดิทอเรียล
+                  ดูสถานะและประวัติคำสั่งซื้อย้อนหลังได้ และตะกร้าอยู่กับบัญชี เปิดจากเครื่องไหนก็เจอ
                 </p>
               </div>
             </div>
@@ -120,6 +123,7 @@ export default function RegisterPage() {
                 <input
                   type="text"
                   required
+                  minLength={2}
                   value={firstName}
                   onChange={(e) => setFirstName(e.target.value)}
                   className="w-full bg-surface-container-highest border-none rounded-xl px-4 py-3.5 focus:ring-2 focus:ring-primary/20 focus:bg-surface-container-lowest transition-all outline-none thai-line-height"
@@ -132,6 +136,7 @@ export default function RegisterPage() {
                 <input
                   type="text"
                   required
+                  minLength={2}
                   value={lastName}
                   onChange={(e) => setLastName(e.target.value)}
                   className="w-full bg-surface-container-highest border-none rounded-xl px-4 py-3.5 focus:ring-2 focus:ring-primary/20 focus:bg-surface-container-lowest transition-all outline-none thai-line-height"
@@ -183,11 +188,16 @@ export default function RegisterPage() {
                 <input
                   type="password"
                   required
+                  minLength={MIN_PASSWORD_LENGTH}
+                  aria-describedby="password-hint"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full bg-surface-container-highest border-none rounded-xl px-4 py-3.5 focus:ring-2 focus:ring-primary/20 focus:bg-surface-container-lowest transition-all outline-none"
                   placeholder="••••••••"
                 />
+                <p id="password-hint" className="mt-2 text-xs text-on-surface-variant">
+                  อย่างน้อย {MIN_PASSWORD_LENGTH} ตัวอักษร
+                </p>
               </div>
 
               <div>

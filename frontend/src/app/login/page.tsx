@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { GoogleLogin } from "@react-oauth/google";
 import { safeCallbackUrl } from "@/lib/safe-callback";
+import { toAuthMessage } from "@/lib/errors";
 
 function LoginForm() {
   const router = useRouter();
@@ -16,6 +17,7 @@ function LoginForm() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [showForgot, setShowForgot] = useState(false);
 
   const goToCallback = () =>
     router.push(safeCallbackUrl(searchParams.get("callbackUrl"), window.location.origin));
@@ -28,7 +30,10 @@ function LoginForm() {
       await login(email, password);
       goToCallback();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "เข้าสู่ระบบไม่สำเร็จ");
+      const wrong = "อีเมลหรือรหัสผ่านไม่ถูกต้อง";
+      // Why: ตอนรหัสผิด api.ts ลอง refresh token ก่อน คนที่ยังไม่เคย login ไม่มี cookie จึงได้ "Unauthorized" แทนเหตุผลจริง
+      const isWrong = err instanceof Error && err.message === "Unauthorized";
+      setError(isWrong ? wrong : toAuthMessage(err, "เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง", wrong));
     } finally {
       setLoading(false);
     }
@@ -41,7 +46,7 @@ function LoginForm() {
       await loginWithGoogle(credential);
       goToCallback();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "เข้าสู่ระบบด้วย Google ไม่สำเร็จ");
+      setError(toAuthMessage(err, "เข้าสู่ระบบด้วย Google ไม่สำเร็จ"));
     } finally {
       setGoogleLoading(false);
     }
@@ -67,22 +72,22 @@ function LoginForm() {
                 สัมผัสประสบการณ์<br />ช้อปปิ้งที่เหนือระดับ
               </h1>
               <p className="text-lg opacity-90 max-w-xs thai-line-height">
-                ค้นหาสินค้าคุณภาพคัดสรรพิเศษเพื่อคุณ พร้อมข้อเสนอสุดเอ็กซ์คลูซีฟที่มีเฉพาะที่ อนันตา เท่านั้น
+                ค้นหาสินค้าคุณภาพที่คัดสรรมาเพื่อคุณ ได้ที่ อนันตา
               </p>
             </div>
             <div className="mt-12 relative z-10">
               <div className="bg-white/10 backdrop-blur-md rounded-xl p-6 border border-white/10">
                 <div className="flex items-center gap-4 mb-4">
                   <div className="w-12 h-12 rounded-full bg-white/20 flex items-center justify-center">
-                    <span className="material-symbols-outlined">local_offer</span>
+                    <span className="material-symbols-outlined">smart_toy</span>
                   </div>
                   <div>
-                    <p className="text-xs uppercase tracking-widest opacity-70">ข้อเสนอพิเศษ</p>
-                    <p className="font-bold">รับส่วนลดเพิ่ม ฿ 500</p>
+                    <p className="text-xs uppercase tracking-widest opacity-70">ผู้ช่วย AI</p>
+                    <p className="font-bold">ช่วยหาสินค้าที่ใช่ให้คุณ</p>
                   </div>
                 </div>
                 <p className="text-sm opacity-80 thai-line-height">
-                  สำหรับการสั่งซื้อครั้งแรกผ่านแอปพลิเคชันอนันตา เอ็ดดิทอเรียล
+                  บอกสิ่งที่อยากได้ แล้วให้ผู้ช่วยแนะนำสินค้าในร้าน ถามได้โดยไม่ต้องเข้าสู่ระบบ
                 </p>
               </div>
             </div>
@@ -111,10 +116,10 @@ function LoginForm() {
 
               <div>
                 <label className="block text-sm font-semibold mb-2 text-on-surface-variant">
-                  อีเมล หรือ เบอร์โทรศัพท์
+                  อีเมล
                 </label>
                 <input
-                  type="text"
+                  type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -126,8 +131,24 @@ function LoginForm() {
               <div className="relative">
                 <div className="flex justify-between items-center mb-2">
                   <label className="block text-sm font-semibold text-on-surface-variant">รหัสผ่าน</label>
-                  <span className="text-xs font-bold text-primary">ลืมรหัสผ่าน?</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowForgot((v) => !v)}
+                    aria-expanded={showForgot}
+                    className="text-xs font-bold text-primary hover:underline"
+                  >
+                    ลืมรหัสผ่าน?
+                  </button>
                 </div>
+                {showForgot && (
+                  <div role="status" className="rounded-xl bg-secondary-container text-on-secondary-container px-4 py-3 mb-3 text-sm thai-line-height">
+                    <p>ร้านตัวอย่างนี้ยังตั้งรหัสผ่านใหม่ทางอีเมลไม่ได้</p>
+                    <ul className="list-disc pl-4 mt-1 space-y-1">
+                      <li>ถ้าสมัครด้วยอีเมลของ Google กดปุ่ม Google ด้านล่าง จะเข้าบัญชีเดิมได้เลย</li>
+                      <li>ถ้าไม่ใช่ ให้<Link href="/register" className="font-bold underline">สมัครใหม่</Link>ด้วยอีเมลอื่น</li>
+                    </ul>
+                  </div>
+                )}
                 <input
                   type="password"
                   required

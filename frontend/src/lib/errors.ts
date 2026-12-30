@@ -14,3 +14,27 @@ export function toUserMessage(err: unknown, fallback: string): string {
   if (!(err instanceof Error) || !err.message) return fallback;
   return TECHNICAL_MESSAGE.test(err.message) ? fallback : err.message;
 }
+
+/** ต้องตรงกับกฎ min=8 ใน auth_service (user_dto.go, password_dto.go) */
+export const MIN_PASSWORD_LENGTH = 8;
+
+/** ข้อความที่ auth_service และ BFF ตอบเป็นภาษาอังกฤษ → ข้อความที่ลูกค้าอ่านรู้เรื่อง */
+const AUTH_MESSAGES: Record<string, string> = {
+  "invalid credentials": "อีเมลหรือรหัสผ่านไม่ถูกต้อง",
+  "email already exists": "อีเมลนี้สมัครไว้แล้ว กรุณาเข้าสู่ระบบ",
+  "incorrect old password": "รหัสผ่านปัจจุบันไม่ถูกต้อง",
+  "Google email is not verified": "บัญชี Google นี้ยังไม่ได้ยืนยันอีเมล",
+  "too many requests, please slow down": "มีการใช้งานถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+};
+
+/**
+ * What: ข้อความ error ของฟอร์มบัญชี (login, สมัคร, โปรไฟล์)
+ * Why:  ข้อความที่ไม่รู้จักต้องไม่โชว์ดิบๆ เพราะเมื่อข้อมูลไม่ผ่านกฎ auth_service ส่งข้อความของ Go มา เช่น
+ *       "Validation failed: Key: 'CreateUserRequest.Password' Error:Field validation for ..."
+ * @param invalid ใช้เมื่อข้อมูลที่กรอกไม่ผ่านกฎของ server
+ */
+export function toAuthMessage(err: unknown, fallback: string, invalid: string = fallback): string {
+  const message = err instanceof Error ? err.message : "";
+  if (message.startsWith("Validation failed")) return invalid;
+  return AUTH_MESSAGES[message] ?? fallback;
+}
