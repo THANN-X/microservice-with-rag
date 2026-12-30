@@ -19,6 +19,13 @@ x-go-healthcheck: &go-healthcheck
   retries: 5
   start_period: 20s
 
+# เวลาที่ให้แต่ละ service ปิดตัวเองให้เสร็จก่อนโดนตัดทิ้ง (SIGKILL)
+# WHY ไม่ปล่อยค่าเริ่มต้น? คู่มือบอก 10s แต่วัดบน Docker Desktop 29.9.2 ได้ราว 3.6s
+#     → ลูกค้าที่จ่ายเงินค้างอยู่ 7 วินาทีสายหลุด ทั้งที่โค้ดตั้งใจรอให้ถึง 8 วินาที
+# WHY 15s? ต้องมากกว่า ShutdownTimeout (8s) ใน backend/pkg/health/serve.go และเผื่อเวลาปิด Kafka / DB ต่อท้าย
+#     เป็นแค่เพดาน service ที่ปิดเสร็จก่อนก็จบเลย ไม่ได้ทำให้ deploy ช้าลง
+x-stop-grace: &stop-grace 15s
+
 services:
   db:
     image: postgres:17
@@ -129,6 +136,7 @@ services:
       context: .
       dockerfile: backend/services/auth_service/Dockerfile
     container_name: auth-service-app
+    stop_grace_period: *stop-grace
     expose:
       - "3001"
     depends_on:
@@ -152,6 +160,7 @@ services:
       context: .
       dockerfile: backend/services/product_service/Dockerfile
     container_name: product-service-app
+    stop_grace_period: *stop-grace
     expose:
       - "3002"
     depends_on:
@@ -175,6 +184,7 @@ services:
       context: .
       dockerfile: backend/services/order_service/Dockerfile
     container_name: order-service-app
+    stop_grace_period: *stop-grace
     expose:
       - "3003"
     depends_on:
@@ -203,6 +213,7 @@ services:
       context: .
       dockerfile: backend/services/cart_service/Dockerfile
     container_name: cart-service-app
+    stop_grace_period: *stop-grace
     expose:
       - "3004"
     depends_on:
@@ -222,6 +233,7 @@ services:
       context: .
       dockerfile: backend/bff/Dockerfile
     container_name: bff-service-app
+    stop_grace_period: *stop-grace
     environment:
       - APP_PORT=8080
       # REST Proxy — backend service URLs (ใช้ container name เป็น hostname)
@@ -278,6 +290,7 @@ services:
       context: .
       dockerfile: backend/services/catalog_service/Dockerfile
     container_name: catalog-service-app
+    stop_grace_period: *stop-grace
     expose:
       - "3005"
     depends_on:
@@ -298,6 +311,7 @@ services:
       context: .
       dockerfile: backend/services/order_history_service/Dockerfile
     container_name: order-history-service-app
+    stop_grace_period: *stop-grace
     expose:
       - "3006"
     depends_on:
@@ -344,6 +358,7 @@ services:
       context: .
       dockerfile: backend/services/ai_service/Dockerfile
     container_name: ai-service-app
+    stop_grace_period: *stop-grace
     expose:
       - "50051"
       - "8000"
