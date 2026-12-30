@@ -10,7 +10,7 @@ function waitText(seconds: number): string {
 
 /** ข้อความที่ผู้ใช้อ่านรู้เรื่อง เมื่อ BFF ปฏิเสธคำถาม หรือ null ถ้าเป็นปัญหาอื่น */
 export async function chatRejectionText(res: Response): Promise<string | null> {
-  // rate limiter รวมของ BFF ตอบเป็นข้อความธรรมดา ไม่ใช่ JSON
+  // คำตอบอาจไม่ใช่ JSON (เช่นหน้า error ของ reverse proxy)
   const body = await res.json().catch(() => null);
 
   if (body?.code === "message_too_long") {

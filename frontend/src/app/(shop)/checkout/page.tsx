@@ -6,6 +6,7 @@ import { useCart } from "@/context/cart-context";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/context/toast-context";
 import { orderService, isPaymentAlreadyReceived, getPriceChanges } from "@/lib/services";
+import { PromptPayNotice, isStripeTestMode } from "@/components/promptpay-notice";
 import type { PriceChangedItem } from "@/lib/types";
 import { formatBaht } from "@/lib/utils";
 import { useRouter } from "next/navigation";
@@ -417,7 +418,7 @@ function CheckoutForm() {
           </div>
         ) : (
           <p className="text-xs text-on-surface-variant leading-relaxed">
-            เปิดแอปธนาคารหรือ Mobile Banking → สแกน QR<br />
+            {isStripeTestMode ? "เปิดกล้องมือถือ → สแกน QR → กดยืนยันในหน้าทดสอบ" : "เปิดแอปธนาคารหรือ Mobile Banking → สแกน QR"}<br />
             หลังชำระเงินสำเร็จ คำสั่งซื้อจะอัปเดตอัตโนมัติ
           </p>
         )}
@@ -617,7 +618,9 @@ function CheckoutForm() {
                   </div>
                   <div className="text-left">
                     <p className="font-bold text-sm text-on-surface">พร้อมเพย์ (PromptPay)</p>
-                    <p className="text-xs text-on-surface-variant">สแกน QR Code เพื่อชำระเงินทันที</p>
+                    <p className="text-xs text-on-surface-variant">
+                      {isStripeTestMode ? "โหมดทดสอบ ไม่ตัดเงินจริง" : "สแกน QR Code เพื่อชำระเงินทันที"}
+                    </p>
                   </div>
                 </div>
                 <span className="material-symbols-outlined text-primary" style={payment === "promptpay" ? { fontVariationSettings: "'FILL' 1" } : {}}>
@@ -645,6 +648,8 @@ function CheckoutForm() {
                 </span>
               </button>
             </div>
+
+            {payment === "promptpay" && <PromptPayNotice className="mt-5" />}
 
             {/* Stripe CardElement — แสดงเฉพาะเมื่อเลือก credit card */}
             {payment === "credit" && (
