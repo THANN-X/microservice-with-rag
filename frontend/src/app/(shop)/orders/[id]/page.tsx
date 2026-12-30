@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { orderService, isPaymentAlreadyReceived } from "@/lib/services";
 import { shopOrderStatus } from "@/lib/order-status";
 import { useAuth } from "@/context/auth-context";
+import { PromptPayNotice, isStripeTestMode } from "@/components/promptpay-notice";
 import type { Order, OrderStatus } from "@/lib/types";
 import { formatBaht } from "@/lib/utils";
 import Image from "next/image";
@@ -259,7 +260,9 @@ export default function OrderDetailPage() {
                   <div className="bg-white p-3 rounded-xl border border-outline-variant/20">
                     <Image src={repayQr} alt="PromptPay QR Code" width={200} height={200} />
                   </div>
-                  <p className="text-xs text-on-surface-variant text-center">สแกน QR เพื่อชำระเงิน</p>
+                  <p className="text-xs text-on-surface-variant text-center">
+                    {isStripeTestMode ? "สแกนด้วยกล้องมือถือ แล้วกดยืนยันในหน้าทดสอบ" : "สแกน QR เพื่อชำระเงิน"}
+                  </p>
                 </div>
               ) : (
                 <>
@@ -275,6 +278,7 @@ export default function OrderDetailPage() {
                   )}
                 </>
               )}
+              {!paymentReceived && <PromptPayNotice className="mt-4" />}
             </div>
           )}
 
