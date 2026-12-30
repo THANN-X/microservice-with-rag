@@ -59,3 +59,15 @@ func (p *Password) ComparePassword(rawPassword string) error {
 	}
 	return nil
 }
+
+// missingAccountHash คือ hash ของรหัสที่สุ่มแล้วทิ้งไป ไม่ใช่ของบัญชีไหน
+// ต้องใช้ cost เดียวกับ GeneratePassword ไม่งั้นเวลาจะไม่เท่ากัน (มีเทสต์เช็ค)
+const missingAccountHash = "$2a$10$dj6UXP3zyBgdvTzboK1Bkum3LZCCMsnkaBL53Gq/euK6DnRSD620i"
+
+// CompareMissingAccount ทำงานเท่ากับการเทียบรหัสจริง แล้วทิ้งผล เรียกตอน login ด้วยบัญชีที่ไม่มีในระบบ
+// WHY? bcrypt ใช้หลายสิบ ms ถ้าข้ามไปเลย บัญชีที่ไม่มีจะตอบเร็วกว่าชัดเจน
+//
+//	→ จับเวลาก็รู้ว่าอีเมลไหนเป็นลูกค้า แม้ข้อความจะเหมือนกัน
+func CompareMissingAccount(rawPassword string) {
+	_ = bcrypt.CompareHashAndPassword([]byte(missingAccountHash), []byte(rawPassword))
+}

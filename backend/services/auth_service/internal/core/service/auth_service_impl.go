@@ -40,6 +40,12 @@ func NewAuthService(userRepo repo.UserRepository, adminRepo repo.AdminRepository
 	}
 }
 
+// invalidCredentials คือคำตอบเดียวของ login ที่ไม่ผ่าน ทั้งไม่มีบัญชีและรหัสผิด
+// WHY? ถ้าสองกรณีตอบต่างกัน ลองไล่อีเมลไปเรื่อยๆ ก็รู้ว่าใครเป็นลูกค้าของร้าน
+//
+//	สาเหตุจริงดูได้จาก log
+const invalidCredentials = "invalid credentials"
+
 // What: login flow สำหรับ user
 //  1. หา user จาก email
 //  2. ตรวจสอบ password
@@ -48,13 +54,13 @@ func NewAuthService(userRepo repo.UserRepository, adminRepo repo.AdminRepository
 //
 // Why:  session ต้องบันทึกเพื่อให้ logout / revoke token ได้ทันที
 func (s *authService) LoginUser(ctx context.Context, email, password, ipAddress, deviceInfo string) (*dto.LoginResponse, error) {
-	// What: ค้นหา user ด้วย email — ถ้าไม่เจอให้ตอบ "invalid credentials" (ไม่บอกว่า email ไม่มี)
-	// Why:  การบอกว่า email ไม่มีอยู่จะช่วย attacker enumerate accounts ได้
+	// What: ค้นหา user ด้วย email — ไม่เจอต้องตอบเหมือนรหัสผิดทุกอย่าง ทั้งข้อความและเวลาที่ใช้
 	user, err := s.userRepo.FindByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, domain.ErrUserNotFound) {
 			logs.Error(err)
-			return nil, errs.NewUnauthorizedError("invalid credentials")
+			domain.CompareMissingAccount(password)
+			return nil, errs.NewUnauthorizedError(invalidCredentials)
 		}
 		logs.Error(err)
 		return nil, errs.NewUnexpectedError()
@@ -64,7 +70,7 @@ func (s *authService) LoginUser(ctx context.Context, email, password, ipAddress,
 	err = user.CheckPassword(password)
 	if err != nil {
 		logs.Error(err)
-		return nil, errs.NewUnauthorizedError("incorrect password")
+		return nil, errs.NewUnauthorizedError(invalidCredentials)
 	}
 
 	// What: ออก short-lived access token (เช่น 15 นาที)
@@ -121,13 +127,15 @@ func (s *authService) LoginAdmin(ctx context.Context, username, password, ipAddr
 
 	// Why: แยก "ไม่เจอ" กับ "DB error" ออกจากกัน เพื่อ response ที่ถูกต้อง
 	if admin == nil {
-		return nil, errs.NewUnauthorizedError("invalid credentials")
+		logs.Error("admin login: username not found")
+		domain.CompareMissingAccount(password)
+		return nil, errs.NewUnauthorizedError(invalidCredentials)
 	}
 
 	err = admin.CheckPassword(password)
 	if err != nil {
 		logs.Error(err)
-		return nil, errs.NewUnauthorizedError("incorrect password")
+		return nil, errs.NewUnauthorizedError(invalidCredentials)
 	}
 
 	// What: ออก token ด้วย role "admin" เพื่อให้ middleware แยกสิทธิ์ได้
