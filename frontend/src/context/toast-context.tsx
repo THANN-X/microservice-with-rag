@@ -11,7 +11,7 @@ interface Toast {
 }
 
 interface ToastState {
-  toast: (message: string, type?: ToastType) => void;
+  toast: (message: string, type?: ToastType, ms?: number) => void; // ms = โชว์นานแค่ไหน
 }
 
 const ToastContext = createContext<ToastState | undefined>(undefined);
@@ -20,12 +20,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const counter = useRef(0);
 
-  const toast = useCallback((message: string, type: ToastType = "info") => {
+  const toast = useCallback((message: string, type: ToastType = "info", ms = 3500) => {
     const id = ++counter.current;
     setToasts((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3500);
+    }, ms);
   }, []);
 
   const iconMap: Record<ToastType, string> = {

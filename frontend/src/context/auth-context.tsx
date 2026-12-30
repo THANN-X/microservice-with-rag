@@ -16,7 +16,7 @@ interface AuthState {
   user: AuthUser | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  loginWithGoogle: (credential: string) => Promise<void>;
+  loginWithGoogle: (credential: string) => Promise<{ passwordReset: boolean }>;
   register: (data: RegisterRequest) => Promise<void>;
   logout: () => void;
   updateProfile: (data: UpdateProfileRequest) => Promise<void>;
@@ -89,6 +89,7 @@ const fetchUser = useCallback(async () => {
     const res = await authService.googleLogin(credential);
     setAccessToken(res.access_token);
     await fetchUser();
+    return { passwordReset: res.password_reset ?? false };
   };
 
   return (

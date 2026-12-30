@@ -5,11 +5,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { GoogleLogin } from "@react-oauth/google";
-import { MIN_PASSWORD_LENGTH, toAuthMessage } from "@/lib/errors";
+import { useToast } from "@/context/toast-context";
+import { MIN_PASSWORD_LENGTH, PASSWORD_RESET_NOTICE, toAuthMessage } from "@/lib/errors";
 
 export default function RegisterPage() {
   const router = useRouter();
   const { register, loginWithGoogle } = useAuth();
+  const toast = useToast();
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
@@ -25,7 +27,8 @@ export default function RegisterPage() {
     setGoogleLoading(true);
     setError("");
     try {
-      await loginWithGoogle(credential);
+      const { passwordReset } = await loginWithGoogle(credential);
+      if (passwordReset) toast(PASSWORD_RESET_NOTICE, "info", 10_000);
       router.push("/");
     } catch (err: unknown) {
       setError(toAuthMessage(err, "สมัครด้วย Google ไม่สำเร็จ"));
