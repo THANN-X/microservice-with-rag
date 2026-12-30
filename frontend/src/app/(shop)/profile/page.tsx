@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useAuth } from "@/context/auth-context";
+import { MIN_PASSWORD_LENGTH, toAuthMessage } from "@/lib/errors";
 import { orderHistoryService } from "@/lib/services";
 import { shopOrderStatus } from "@/lib/order-status";
 import type { OrderHistory } from "@/lib/types";
@@ -85,7 +86,7 @@ export default function ProfilePage() {
         } else if (rawMsg.includes("400")) {
           errorText = "ข้อมูลไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง (400)";
         } else {
-          errorText = e.message; // ถ้าดักไม่ตรงเลย ก็แสดงของเดิมไป
+          errorText = toAuthMessage(e, errorText, "ชื่อและนามสกุลต้องมีอย่างน้อย 2 ตัวอักษร");
         }
       }
       
@@ -100,6 +101,15 @@ export default function ProfilePage() {
       setPwMsg({ type: "err", text: "รหัสผ่านใหม่ไม่ตรงกัน" });
       return;
     }
+    if (pwForm.new_password.length < MIN_PASSWORD_LENGTH) {
+      setPwMsg({ type: "err", text: `รหัสผ่านใหม่ต้องมีอย่างน้อย ${MIN_PASSWORD_LENGTH} ตัวอักษร` });
+      return;
+    }
+    // Why: ทุกบัญชีตั้งรหัสสั้นกว่านี้ไม่ได้อยู่แล้ว สั้นกว่า = พิมพ์ผิดแน่ ไม่ต้องถาม server
+    if (pwForm.old_password.length < MIN_PASSWORD_LENGTH) {
+      setPwMsg({ type: "err", text: "รหัสผ่านปัจจุบันไม่ถูกต้อง" });
+      return;
+    }
     setPwSaving(true);
     setPwMsg(null);
     try {
@@ -107,26 +117,7 @@ export default function ProfilePage() {
       setPwMsg({ type: "ok", text: "เปลี่ยนรหัสผ่านเรียบร้อย" });
       setPwForm({ old_password: "", new_password: "", confirm: "" });
     } catch (e) {
-      let errorText = "เกิดข้อผิดพลาดในการเปลี่ยนรหัสผ่าน";
-      
-      if (e instanceof Error) {
-        const rawMsg = e.message.toLowerCase();
-        
-        // ดักคีย์เวิร์ดจาก Backend แล้วแปล
-        if (rawMsg.includes("old_password")) {
-          errorText = "รหัสผ่านเก่าไม่ถูกต้อง";
-        } else if (rawMsg.includes("new_password")) {
-          errorText = "รหัสผ่านใหม่ไม่ถูกต้อง";
-        } else if (rawMsg.includes("required")) {
-          errorText = "กรุณากรอกข้อมูลให้ครบถ้วนครับ";
-        } else if (rawMsg.includes("400")) {
-          errorText = "ข้อมูลไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง (400)";
-        } else {
-          errorText = e.message; // ถ้าดักไม่ตรงเลย ก็แสดงของเดิมไป
-        }
-      }
-      
-      setPwMsg({ type: "err", text: errorText });
+      setPwMsg({ type: "err", text: toAuthMessage(e, "เกิดข้อผิดพลาดในการเปลี่ยนรหัสผ่าน") });
     } finally {
       setPwSaving(false);
     }

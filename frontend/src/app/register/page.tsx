@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { GoogleLogin } from "@react-oauth/google";
+import { MIN_PASSWORD_LENGTH, toAuthMessage } from "@/lib/errors";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -27,7 +28,7 @@ export default function RegisterPage() {
       await loginWithGoogle(credential);
       router.push("/");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "สมัครด้วย Google ไม่สำเร็จ");
+      setError(toAuthMessage(err, "สมัครด้วย Google ไม่สำเร็จ"));
     } finally {
       setGoogleLoading(false);
     }
@@ -47,7 +48,9 @@ export default function RegisterPage() {
       await register({ first_name: firstName, last_name: lastName, email, password, phone, address });
       router.push("/");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "สมัครสมาชิกไม่สำเร็จ");
+      setError(
+        toAuthMessage(err, "สมัครสมาชิกไม่สำเร็จ กรุณาลองใหม่อีกครั้ง", "ข้อมูลไม่ถูกต้อง กรุณาตรวจทุกช่องอีกครั้ง")
+      );
     } finally {
       setLoading(false);
     }
@@ -120,6 +123,7 @@ export default function RegisterPage() {
                 <input
                   type="text"
                   required
+                  minLength={2}
                   value={firstName}
                   onChange={(e) => setFirstName(e.target.value)}
                   className="w-full bg-surface-container-highest border-none rounded-xl px-4 py-3.5 focus:ring-2 focus:ring-primary/20 focus:bg-surface-container-lowest transition-all outline-none thai-line-height"
@@ -132,6 +136,7 @@ export default function RegisterPage() {
                 <input
                   type="text"
                   required
+                  minLength={2}
                   value={lastName}
                   onChange={(e) => setLastName(e.target.value)}
                   className="w-full bg-surface-container-highest border-none rounded-xl px-4 py-3.5 focus:ring-2 focus:ring-primary/20 focus:bg-surface-container-lowest transition-all outline-none thai-line-height"
@@ -183,11 +188,16 @@ export default function RegisterPage() {
                 <input
                   type="password"
                   required
+                  minLength={MIN_PASSWORD_LENGTH}
+                  aria-describedby="password-hint"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full bg-surface-container-highest border-none rounded-xl px-4 py-3.5 focus:ring-2 focus:ring-primary/20 focus:bg-surface-container-lowest transition-all outline-none"
                   placeholder="••••••••"
                 />
+                <p id="password-hint" className="mt-2 text-xs text-on-surface-variant">
+                  อย่างน้อย {MIN_PASSWORD_LENGTH} ตัวอักษร
+                </p>
               </div>
 
               <div>
