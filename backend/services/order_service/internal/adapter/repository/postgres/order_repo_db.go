@@ -82,8 +82,8 @@ func (r *orderRepository) GetOrderByID(ctx context.Context, id string) (*domain.
 // GetOrderByIDForUpdate: SELECT ... FROM orders WHERE id = ? FOR UPDATE แล้ว preload items
 // WHY lock แค่แถว orders ไม่ lock order_items ด้วย?
 //   - สิ่งที่แย่งกันเขียนคือ orders.status ส่วน items ไม่ถูกแก้หลังสร้าง order
-//   - Preload เป็น query แยก ถ้าใส่ Clauses ไว้ก่อน Preload, GORM จะใส่ FOR UPDATE ให้ query items ด้วย
-//     จึงแยกเป็น 2 ขั้น: lock แถว order ก่อน แล้วค่อยโหลด items แบบปกติ
+//   - โหลด items ทีหลังเป็นอีก query เพื่อให้เห็นชัดว่า query ไหนถือ lock
+//     (Clauses คู่กับ Preload ก็ได้ผลเหมือนกัน: GORM v1.31.1 ใส่ FOR UPDATE ให้แค่ query ของ orders)
 func (r *orderRepository) GetOrderByIDForUpdate(ctx context.Context, id string) (*domain.Order, error) {
 	orderEntity := &entity.OrderEntity{}
 

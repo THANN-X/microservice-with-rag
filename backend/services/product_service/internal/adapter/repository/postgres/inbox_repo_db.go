@@ -36,6 +36,8 @@ func (r *inboxRepository) HasProcessedMessage(ctx context.Context, messageID str
 
 func (r *inboxRepository) SaveProcessedMessage(ctx context.Context, event *domain.InboxEvent) error {
 	entityData := entity.ToInboxEventEntity(event)
-	// ใช้ clause.OnConflict เพื่อความชัวร์ (Idempotency)
+	// WHY Create เฉย ๆ ไม่ใส่ OnConflict DoNothing?
+	//   ถ้าสองคนทำ message เดียวกันพร้อมกัน คนหลังต้องได้ error เพื่อให้ transaction ย้อนกลับทั้งก้อน
+	//   ถ้าข้ามเงียบ ๆ stock ที่คนหลังตัดไปจะถูก commit ด้วย = ตัดของสองรอบ
 	return r.GetDB(ctx).Create(entityData).Error
 }
