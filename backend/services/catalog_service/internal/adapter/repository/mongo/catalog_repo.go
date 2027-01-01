@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"errs"
@@ -83,13 +85,6 @@ func EnsureIndexes(db *mongo.Database) error {
 			// unique index สำหรับ product_id — ใช้เป็น lookup key หลัก
 			Keys:    bson.D{{Key: "product_id", Value: 1}},
 			Options: options.Index().SetUnique(true),
-		},
-		{
-			// text index สำหรับ full-text search ทั้ง name และ description
-			Keys: bson.D{
-				{Key: "name", Value: "text"},
-				{Key: "description", Value: "text"},
-			},
 		},
 		{
 			// index สำหรับ filter by category
@@ -371,8 +366,9 @@ func (r *catalogRepository) FindAll(ctx context.Context, filter domain.ProductFi
 	} else if filter.CategoryID > 0 {
 		query["categories"] = bson.M{"$elemMatch": bson.M{"category_id": filter.CategoryID}}
 	}
-	if filter.Search != "" {
-		query["$text"] = bson.M{"$search": filter.Search}
+	words := strings.Fields(filter.Search)
+	if len(words) > 0 {
+		query["$and"] = everyWordIn(words, "name")
 	}
 
 	sortField := filter.SortBy
@@ -387,6 +383,14 @@ func (r *catalogRepository) FindAll(ctx context.Context, filter domain.ProductFi
 	total, err := r.col.CountDocuments(ctx, query)
 	if err != nil {
 		return nil, 0, err
+	}
+	// ไม่มีชื่อไหนตรง ค่อยดูรายละเอียดด้วย
+	// WHY ไม่ดูพร้อมกันเลย? ค้น "เสื้อ" จะได้แจ็คเก็ตที่เขียนว่า "ใส่ทับเสื้อยืดได้" ขึ้นก่อนเสื้อจริง
+	if total == 0 && len(words) > 0 {
+		query["$and"] = everyWordIn(words, "name", "description")
+		if total, err = r.col.CountDocuments(ctx, query); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	findOpts := options.Find().
@@ -411,6 +415,27 @@ func (r *catalogRepository) FindAll(ctx context.Context, filter domain.ProductFi
 	}
 
 	return products, total, nil
+}
+
+// everyWordIn: ทุกคำต้องอยู่ในช่องใดช่องหนึ่งของ fields (อยู่ตรงไหนของข้อความก็ได้)
+//
+// WHY ไม่ใช้ text index ของ MongoDB?
+//   - มันตัดคำตรงช่องว่าง แต่ไทยเขียนติดกัน "เสื้อยืดคอกลม" จึงเป็นคำเดียว ค้น "เสื้อ" ไม่เจอ
+//
+// Trade-off: ต้องไล่อ่านสินค้าทุกตัว ใช้ index ไม่ได้ พอสำหรับร้านหลักพันชิ้น
+// ถ้าสินค้าเยอะกว่านั้นมากให้ย้ายไปเครื่องมือค้นหาที่ตัดคำไทยได้
+func everyWordIn(words []string, fields ...string) []bson.M {
+	conditions := make([]bson.M, len(words))
+	for i, word := range words {
+		// QuoteMeta: สิ่งที่ลูกค้าพิมพ์เป็นตัวอักษรธรรมดา ไม่ใช่ pattern เช่น "(" ต้องไม่ทำให้ query พัง
+		contains := bson.M{"$regex": regexp.QuoteMeta(word), "$options": "i"}
+		anyField := make([]bson.M, len(fields))
+		for j, field := range fields {
+			anyField[j] = bson.M{field: contains}
+		}
+		conditions[i] = bson.M{"$or": anyField}
+	}
+	return conditions
 }
 
 // --- Internal converters ---

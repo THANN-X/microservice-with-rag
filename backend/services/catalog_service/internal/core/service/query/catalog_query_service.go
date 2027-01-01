@@ -2,7 +2,7 @@
 //
 // WHY อ่านจาก MongoDB แทน PostgreSQL ของ product_service?
 //   - catalog document ถูก denormalized ไว้ (product + variants + categories ใน doc เดียว)
-//   - full-text search และ filter ทำได้เร็วกว่า JOIN หลาย table ใน PostgreSQL
+//   - ค้นหาและ filter ทำได้เร็วกว่า JOIN หลาย table ใน PostgreSQL
 //   - product_service sync มาผ่าน Kafka event → Eventually Consistent
 //
 // GetVariantInfo ใช้โดย cart_service เพื่อดึงชื่อ/ราคา/รูปสินค้า ณ เวลา checkout

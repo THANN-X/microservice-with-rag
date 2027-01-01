@@ -29,7 +29,7 @@ func NewCatalogHandler(queryService serviceport.CatalogQueryService) *catalogHan
 // @Produce     json
 // @Param       page        query int    false "Page number (default: 1)"
 // @Param       limit       query int    false "Items per page (default: 10, max: 100)"
-// @Param       search      query string false "Full-text search on name and description"
+// @Param       search      query string false "Words to find anywhere in the name (all must match); the description is searched only when no name matches"
 // @Param       category_id query int    false "Filter by category ID"
 // @Param       sort_by     query string false "Sort field (default: created_at)"
 // @Param       order       query string false "asc or desc (default: desc)"

@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -24,8 +25,7 @@ const (
 	testVariantID = uint(10)
 )
 
-// newTestCatalog สร้างสินค้า 1 ตัว มี variant 10 (ตัวที่ถูกแก้) และ 11 (ต้องไม่ถูกแตะ)
-func newTestCatalog(t *testing.T) (repo.CatalogWriteRepository, *mongo.Collection, func(uint) domain.EmbeddedVariant) {
+func newTestDB(t *testing.T) *mongo.Database {
 	t.Helper()
 	uri := os.Getenv("CATALOG_SERVICE_TEST_MONGO_URI")
 	if uri == "" {
@@ -41,6 +41,14 @@ func newTestCatalog(t *testing.T) (repo.CatalogWriteRepository, *mongo.Collectio
 		_ = db.Drop(ctx)
 		_ = client.Disconnect(ctx)
 	})
+	return db
+}
+
+// newTestCatalog สร้างสินค้า 1 ตัว มี variant 10 (ตัวที่ถูกแก้) และ 11 (ต้องไม่ถูกแตะ)
+func newTestCatalog(t *testing.T) (repo.CatalogWriteRepository, *mongo.Collection, func(uint) domain.EmbeddedVariant) {
+	t.Helper()
+	ctx := context.Background()
+	db := newTestDB(t)
 
 	write, read := NewCatalogRepository(db)
 	if err := write.Upsert(ctx, &domain.CatalogProduct{ProductID: testProductID, Name: "p", IsActive: true}); err != nil {
@@ -138,5 +146,57 @@ func TestVariantUpdates_WorkOnDocumentsWithOnlyTheOldTimestamp(t *testing.T) {
 	}
 	if v := variant(testVariantID); v.Price != 150 {
 		t.Errorf("price = %v, want 150", v.Price)
+	}
+}
+
+// ภาษาไทยเขียนติดกัน ลูกค้าพิมพ์แค่ "เสื้อ" ก็ต้องเจอ "เสื้อยืดคอกลม"
+func TestFindAll_Search(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	if err := EnsureIndexes(db); err != nil {
+		t.Fatalf("indexes: %v", err)
+	}
+	write, read := NewCatalogRepository(db)
+	for _, p := range []domain.CatalogProduct{
+		{ProductID: 1, Name: "เสื้อยืดคอกลม", Description: "ผ้าฝ้าย ใส่สบาย", IsActive: true},
+		{ProductID: 2, Name: "กางเกงยีนส์ (Slim)", Description: "ผ้ายืด 100%", IsActive: true},
+		{ProductID: 3, Name: "เสื้อที่ปิดขาย"},
+	} {
+		if err := write.Upsert(ctx, &p); err != nil {
+			t.Fatalf("upsert: %v", err)
+		}
+	}
+
+	tests := []struct {
+		name, search string
+		want         []uint
+	}{
+		{"part of a Thai name", "เสื้อ", []uint{1}},
+		{"middle of a Thai name", "คอกลม", []uint{1}},
+		{"full name", "เสื้อยืดคอกลม", []uint{1}},
+		{"part of the description", "สบาย", []uint{1}},
+		{"name match hides description-only match", "ยืด", []uint{1}},
+		{"one word in the name, one in the description", "เสื้อ ผ้าฝ้าย", []uint{1}},
+		{"one word does not match", "เสื้อ ยีนส์", nil},
+		{"any letter case", "slim", []uint{2}},
+		{"symbols are plain text", "(slim)", []uint{2}},
+		{"a dot is not a wildcard", ".", nil},
+		{"broken pattern is plain text", "(", []uint{2}},
+		{"only spaces means no search", "  ", []uint{1, 2}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			products, total, err := read.FindAll(ctx, domain.ProductFilter{Search: tt.search, SortBy: "product_id", Order: "asc"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []uint
+			for _, p := range products {
+				got = append(got, p.ProductID)
+			}
+			if !slices.Equal(got, tt.want) || total != int64(len(tt.want)) {
+				t.Errorf("search %q = %v (total %d), want %v", tt.search, got, total, tt.want)
+			}
+		})
 	}
 }
